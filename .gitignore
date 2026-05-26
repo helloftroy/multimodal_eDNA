@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Local credentials and environment files
+.env
+*.token
+
+# Large generated satellite data products
+satellite/granite_data/products/
+satellite/granite_data/tiles/
+satellite/granite_data/download_log.csv
+satellite/granite_data/*.log
+*.zip
+*.SEN3/
+*.npz
+

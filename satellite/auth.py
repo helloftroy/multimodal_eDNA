@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Copernicus Data Space Ecosystem (CDSE) authentication.
+
+Credentials are read from environment variables:
+    export CDSE_USERNAME="your-email@example.com"
+    export CDSE_PASSWORD="your-password"
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+CDSE_TOKEN_URL = (
+    "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/"
+    "protocol/openid-connect/token"
+)
+CDSE_CLIENT_ID = "cdse-public"
+DOWNLOAD_BASE_URL = "https://download.dataspace.copernicus.eu/odata/v1/Products"
+
+
+def get_cdse_token(
+    username: str | None = None,
+    password: str | None = None,
+    totp: str | None = None,
+) -> dict[str, Any]:
+    username = username or os.getenv("CDSE_USERNAME")
+    password = password or os.getenv("CDSE_PASSWORD")
+    totp = totp or os.getenv("CDSE_TOTP")
+
+    if not username:
+        raise ValueError("Missing username. Set CDSE_USERNAME env var.")
+    if not password:
+        raise ValueError("Missing password. Set CDSE_PASSWORD env var.")
+
+    form: dict[str, str] = {
+        "client_id": CDSE_CLIENT_ID,
+        "grant_type": "password",
+        "username": username,
+        "password": password,
+    }
+    if totp:
+        form["totp"] = totp
+
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    request = urllib.request.Request(
+        CDSE_TOKEN_URL,
+        data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"CDSE token request failed HTTP {exc.code}: {body}") from exc
+
+
+def get_access_token() -> str:
+    pasted = os.getenv("CDSE_ACCESS_TOKEN")
+    if pasted:
+        return pasted.strip().strip("\"'`“”‘’")
+    return get_cdse_token()["access_token"]
+
+
+def ssl_context() -> ssl.SSLContext:
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
