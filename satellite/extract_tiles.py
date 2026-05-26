@@ -46,6 +46,7 @@ except ImportError as exc:
 
 CATALOGUE_CSV = Path(__file__).resolve().parent / "granite_data" / "catalogue.csv"
 TILES_DIR = Path(__file__).resolve().parent / "granite_data" / "tiles"
+PRODUCTS_DIR = Path(__file__).resolve().parent / "granite_data" / "products"
 
 TILE_SIZE = 42  # pixels — matches ibm-granite/granite-geospatial-ocean
 
@@ -487,11 +488,15 @@ def load_catalogue() -> list[CatalogueRow]:
                     product_type=row["product_type"],
                     satellite=row["satellite"],
                     start_utc=start,
-                    download_path=Path(row["download_path"]),
+                    download_path=local_download_path(row),
                     paired_product_id=row.get("paired_product_id", ""),
                 )
             )
     return rows
+
+
+def local_download_path(row: dict[str, str]) -> Path:
+    return PRODUCTS_DIR / f"{row['product_name']}.zip"
 
 
 def parse_args() -> argparse.Namespace:

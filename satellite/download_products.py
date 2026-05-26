@@ -22,6 +22,7 @@ from auth import get_access_token, ssl_context, DOWNLOAD_BASE_URL
 
 CATALOGUE_CSV = Path(__file__).resolve().parent / "granite_data" / "catalogue.csv"
 LOG_CSV = Path(__file__).resolve().parent / "granite_data" / "download_log.csv"
+PRODUCTS_DIR = Path(__file__).resolve().parent / "granite_data" / "products"
 
 
 def main() -> None:
@@ -78,6 +79,8 @@ def download_product(product_id: str, dest: Path, token: str) -> None:
 def read_catalogue(only_type: str | None, limit_olci_pairs: int | None) -> list[dict]:
     with CATALOGUE_CSV.open(newline="") as f:
         all_rows = list(csv.DictReader(f))
+    for row in all_rows:
+        row["download_path"] = str(local_download_path(row))
     rows = all_rows
     if rows and "download" in rows[0]:
         rows = [r for r in rows if r["download"].lower() == "yes"]
@@ -86,6 +89,10 @@ def read_catalogue(only_type: str | None, limit_olci_pairs: int | None) -> list[
     if only_type:
         rows = [r for r in rows if r["product_type"] == only_type]
     return rows
+
+
+def local_download_path(row: dict) -> Path:
+    return PRODUCTS_DIR / f"{row['product_name']}.zip"
 
 
 def limit_to_olci_pairs(rows: list[dict], limit: int) -> list[dict]:
