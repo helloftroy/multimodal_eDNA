@@ -27,7 +27,11 @@ PRODUCTS_DIR = Path(__file__).resolve().parent / "granite_data" / "products"
 
 def main() -> None:
     args = parse_args()
-    rows = read_catalogue(args.only_type, args.limit_olci_pairs)
+    rows, selected_olci, total_olci = read_catalogue(
+        args.only_type,
+        args.limit_olci_pairs,
+        args.olci_start,
+    )
 
     if args.limit:
         rows = rows[: args.limit]
@@ -35,6 +39,10 @@ def main() -> None:
     to_download = [r for r in rows if not Path(r["download_path"]).exists()]
     already_done = len(rows) - len(to_download)
     print(f"{len(rows)} products in catalogue ({already_done} already on disk, {len(to_download)} to download)")
+    if selected_olci:
+        first = args.olci_start + 1
+        last = args.olci_start + selected_olci
+        print(f"OLCI batch: {first}-{last} of {total_olci}")
 
     if not to_download:
         print("Nothing to download.")
@@ -46,7 +54,11 @@ def main() -> None:
     for i, row in enumerate(to_download, start=1):
         dest = Path(row["download_path"])
         dest.parent.mkdir(parents=True, exist_ok=True)
-        print(f"[{i}/{len(to_download)}] {row['product_name']}", flush=True)
+        print(
+            f"[download {i}/{len(to_download)} | remaining {len(to_download) - i}] "
+            f"{row['product_name']}",
+            flush=True,
+        )
         try:
             download_product(row["product_id"], dest, token)
             size_mb = dest.stat().st_size / 1_048_576
@@ -76,7 +88,11 @@ def download_product(product_id: str, dest: Path, token: str) -> None:
         raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
 
 
-def read_catalogue(only_type: str | None, limit_olci_pairs: int | None) -> list[dict]:
+def read_catalogue(
+    only_type: str | None,
+    limit_olci_pairs: int | None,
+    olci_start: int,
+) -> tuple[list[dict], int, int]:
     with CATALOGUE_CSV.open(newline="") as f:
         all_rows = list(csv.DictReader(f))
     for row in all_rows:
@@ -84,37 +100,37 @@ def read_catalogue(only_type: str | None, limit_olci_pairs: int | None) -> list[
     rows = all_rows
     if rows and "download" in rows[0]:
         rows = [r for r in rows if r["download"].lower() == "yes"]
+    total_olci = sum(1 for r in rows if r["product_type"] == "OL_2_WFR")
+    selected_olci = 0
     if limit_olci_pairs:
-        rows = limit_to_olci_pairs(rows, limit_olci_pairs)
+        rows, selected_olci = limit_to_olci_pairs(rows, olci_start, limit_olci_pairs)
     if only_type:
         rows = [r for r in rows if r["product_type"] == only_type]
-    return rows
+    return rows, selected_olci, total_olci
 
 
 def local_download_path(row: dict) -> Path:
     return PRODUCTS_DIR / f"{row['product_name']}.zip"
 
 
-def limit_to_olci_pairs(rows: list[dict], limit: int) -> list[dict]:
+def limit_to_olci_pairs(rows: list[dict], start: int, limit: int) -> tuple[list[dict], int]:
     by_id = {r["product_id"]: r for r in rows}
     selected_ids: set[str] = set()
     selected_rows: list[dict] = []
+    selected_olci = 0
 
-    for row in rows:
-        if row["product_type"] != "OL_2_WFR":
-            continue
+    olci_rows = [r for r in rows if r["product_type"] == "OL_2_WFR"]
+    for row in olci_rows[start: start + limit]:
         selected_rows.append(row)
         selected_ids.add(row["product_id"])
+        selected_olci += 1
 
         paired_id = row.get("paired_product_id", "")
         if paired_id and paired_id in by_id and paired_id not in selected_ids:
             selected_rows.append(by_id[paired_id])
             selected_ids.add(paired_id)
 
-        if sum(1 for r in selected_rows if r["product_type"] == "OL_2_WFR") >= limit:
-            break
-
-    return selected_rows
+    return selected_rows, selected_olci
 
 
 def append_log(rows: list[dict]) -> None:
@@ -141,6 +157,12 @@ def parse_args() -> argparse.Namespace:
         "--limit-olci-pairs",
         type=int,
         help="Download the first N OLCI products plus their paired SST products.",
+    )
+    p.add_argument(
+        "--olci-start",
+        type=int,
+        default=0,
+        help="Zero-based OLCI pair offset for batched download/extract runs.",
     )
     return p.parse_args()
 

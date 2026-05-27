@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Download and tile Sentinel-3 pairs in small batches for the CRCP reef fish area.
+#
+# Defaults are intentionally conservative for scratch space:
+#   BATCH_SIZE=1 downloads one OLCI/SST pair, extracts tiles, then deletes zips.
+#
+# You can speed this up if scratch has room:
+#   BATCH_SIZE=2 ./run_crcp_tile_download.sh
+#
+# If you need to regenerate the Copernicus catalogue for this CRCP bbox first:
+#   RUN_SEARCH=1 ./run_crcp_tile_download.sh
+
+cd "$(dirname "$0")"
+
+BATCH_SIZE="${BATCH_SIZE:-1}"
+MIN_VALID="${MIN_VALID:-0.8}"
+RUN_SEARCH="${RUN_SEARCH:-0}"
+
+BBOX_WEST="-83.2"
+BBOX_EAST="-79.9"
+BBOX_SOUTH="24.4"
+BBOX_NORTH="27.2"
+
+mkdir -p granite_data/products granite_data/tiles logs
+
+if [ "${RUN_SEARCH}" = "1" ]; then
+  echo "Regenerating Copernicus catalogue for CRCP bbox..."
+  python3 search_products.py \
+    --bbox-west "${BBOX_WEST}" \
+    --bbox-east "${BBOX_EAST}" \
+    --bbox-south "${BBOX_SOUTH}" \
+    --bbox-north "${BBOX_NORTH}"
+  python3 pair_products.py
+  echo
+fi
+
+python3 - <<'PY'
+import csv
+from pathlib import Path
+
+catalogue = Path("granite_data/catalogue.csv")
+if not catalogue.exists():
+    raise SystemExit(
+        "Missing granite_data/catalogue.csv. Run with RUN_SEARCH=1 first, "
+        "or copy an existing paired catalogue into place."
+    )
+
+with catalogue.open(newline="") as f:
+    reader = csv.DictReader(f)
+    first = next(reader, None)
+
+if not first:
+    raise SystemExit("granite_data/catalogue.csv is empty.")
+
+needed = {
+    "bbox_west": "-83.2",
+    "bbox_south": "24.4",
+    "bbox_east": "-79.9",
+    "bbox_north": "27.2",
+}
+for key, expected in needed.items():
+    observed = str(first.get(key, ""))
+    if observed and abs(float(observed) - float(expected)) > 1e-6:
+        print(
+            "WARNING: catalogue bbox does not match CRCP bbox. "
+            "Consider rerunning with RUN_SEARCH=1."
+        )
+        print(f"  {key}: observed {observed}, expected {expected}")
+        break
+PY
+
+TOTAL_OLCI="$(python3 - <<'PY'
+import csv
+from pathlib import Path
+
+catalogue = Path("granite_data/catalogue.csv")
+with catalogue.open(newline="") as f:
+    rows = list(csv.DictReader(f))
+
+if rows and "download" in rows[0]:
+    rows = [r for r in rows if r.get("download", "").lower() == "yes"]
+
+print(sum(1 for r in rows if r.get("product_type") == "OL_2_WFR"))
+PY
+)"
+
+echo "CRCP satellite tiling run"
+echo "  OLCI pairs to process: ${TOTAL_OLCI}"
+echo "  Batch size: ${BATCH_SIZE}"
+echo "  BBox: lon ${BBOX_WEST} to ${BBOX_EAST}, lat ${BBOX_SOUTH} to ${BBOX_NORTH}"
+echo "  Min valid ocean fraction: ${MIN_VALID}"
+echo
+
+START=0
+while [ "${START}" -lt "${TOTAL_OLCI}" ]; do
+  END=$((START + BATCH_SIZE))
+  if [ "${END}" -gt "${TOTAL_OLCI}" ]; then
+    END="${TOTAL_OLCI}"
+  fi
+
+  echo "============================================================"
+  echo "Batch OLCI $((START + 1))-${END} of ${TOTAL_OLCI}"
+  echo "============================================================"
+
+  python3 download_products.py \
+    --olci-start "${START}" \
+    --limit-olci-pairs "${BATCH_SIZE}"
+
+  python3 extract_tiles.py \
+    --olci-start "${START}" \
+    --limit "${BATCH_SIZE}" \
+    --bbox-west "${BBOX_WEST}" \
+    --bbox-east "${BBOX_EAST}" \
+    --bbox-south "${BBOX_SOUTH}" \
+    --bbox-north "${BBOX_NORTH}" \
+    --min-valid "${MIN_VALID}"
+
+  START="${END}"
+  echo "Completed ${START}/${TOTAL_OLCI} OLCI pairs; $((TOTAL_OLCI - START)) to go."
+  echo
+done
+
+echo "Done. Tiles are in satellite/granite_data/tiles."

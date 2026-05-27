@@ -224,11 +224,11 @@ def parse_args() -> argparse.Namespace:
         default=default_end_date(),
         help="Exclusive end date YYYY-MM-DD. Default tomorrow in UTC.",
     )
-    # Default bbox: South Florida / Florida Keys / Gulf of Mexico
-    p.add_argument("--bbox-west", type=float, default=-82.0)
-    p.add_argument("--bbox-east", type=float, default=-79.0)
-    p.add_argument("--bbox-south", type=float, default=24.0)
-    p.add_argument("--bbox-north", type=float, default=27.0)
+    # Default bbox: CRCP reef fish footprint plus a small buffer.
+    p.add_argument("--bbox-west", type=float, default=-83.2)
+    p.add_argument("--bbox-east", type=float, default=-79.9)
+    p.add_argument("--bbox-south", type=float, default=24.4)
+    p.add_argument("--bbox-north", type=float, default=27.2)
     return p.parse_args()
 
 

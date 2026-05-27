@@ -136,12 +136,21 @@ def main() -> None:
     olci_rows = [r for r in catalogue if r.product_type == "OL_2_WFR"]
     slstr_rows = [r for r in catalogue if r.product_type == "SL_2_WST"]
 
+    total_olci = len(olci_rows)
+    if args.olci_start:
+        olci_rows = olci_rows[args.olci_start:]
     if args.limit:
         olci_rows = olci_rows[: args.limit]
 
     available_olci = [r for r in olci_rows if r.download_path.exists()]
     print(f"{len(available_olci)}/{len(olci_rows)} OLCI products on disk")
     print(f"{sum(1 for r in slstr_rows if r.download_path.exists())} SLSTR products on disk")
+    if olci_rows:
+        first = args.olci_start + 1
+        last = args.olci_start + len(olci_rows)
+        print(f"OLCI extraction batch: {first}-{last} of {total_olci}")
+    bbox = (args.bbox_west, args.bbox_south, args.bbox_east, args.bbox_north)
+    print(f"Tile bbox: west={bbox[0]}, south={bbox[1]}, east={bbox[2]}, north={bbox[3]}")
 
     slstr_by_id = {r.product_id: r for r in slstr_rows}
     matched_slstr = {
@@ -156,10 +165,11 @@ def main() -> None:
     total_tiles = 0
     for i, olci_row in enumerate(available_olci, start=1):
         slstr_row = matched_slstr[olci_row.product_id]
-        n = process_olci_product(olci_row, slstr_row, args.min_valid)
+        n = process_olci_product(olci_row, slstr_row, args.min_valid, bbox)
         total_tiles += n
         print(
-            f"[{i}/{len(available_olci)}] {olci_row.product_name}: "
+            f"[extract {i}/{len(available_olci)} | remaining {len(available_olci) - i}] "
+            f"{olci_row.product_name}: "
             f"{n} tiles saved (running total {total_tiles})",
             flush=True,
         )
@@ -177,6 +187,7 @@ def process_olci_product(
     olci_row: CatalogueRow,
     slstr_row: CatalogueRow | None,
     min_valid_fraction: float,
+    bbox: tuple[float, float, float, float],
 ) -> int:
     sen3_dir = unzip_if_needed(olci_row.download_path)
     if sen3_dir is None:
@@ -218,6 +229,8 @@ def process_olci_product(
 
             tile_lat = lat[r0:r1, c0:c1]
             tile_lon = lon[r0:r1, c0:c1]
+            if not tile_in_bbox(tile_lat, tile_lon, bbox):
+                continue
 
             olci_tile = bands[:, r0:r1, c0:c1]  # (16, 42, 42)
 
@@ -251,6 +264,24 @@ def process_olci_product(
             n_tiles += 1
 
     return n_tiles
+
+
+def tile_in_bbox(
+    tile_lat: np.ndarray,
+    tile_lon: np.ndarray,
+    bbox: tuple[float, float, float, float],
+) -> bool:
+    """Keep tiles whose center falls inside the requested lon/lat bbox."""
+    west, south, east, north = bbox
+    lat_center = float(np.nanmean(tile_lat))
+    lon_center = float(np.nanmean(tile_lon))
+    if not math_is_finite(lat_center) or not math_is_finite(lon_center):
+        return False
+    return south <= lat_center <= north and west <= lon_center <= east
+
+
+def math_is_finite(value: float) -> bool:
+    return not (np.isnan(value) or np.isinf(value))
 
 
 def load_geo(geo_path: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -503,6 +534,12 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--limit", type=int, help="Process only the first N OLCI products.")
     p.add_argument(
+        "--olci-start",
+        type=int,
+        default=0,
+        help="Zero-based OLCI pair offset for batched download/extract runs.",
+    )
+    p.add_argument(
         "--min-valid",
         type=float,
         default=0.8,
@@ -514,6 +551,10 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Keep downloaded .zip files and extracted .SEN3 folders after tiling.",
     )
+    p.add_argument("--bbox-west", type=float, default=-83.2)
+    p.add_argument("--bbox-east", type=float, default=-79.9)
+    p.add_argument("--bbox-south", type=float, default=24.4)
+    p.add_argument("--bbox-north", type=float, default=27.2)
     return p.parse_args()
 
 
