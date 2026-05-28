@@ -217,19 +217,31 @@ def process_olci_product(
 
     n_rows, n_cols = lat.shape
     n_tiles = 0
+    total_windows = 0
+    bbox_windows = 0
+    valid_anywhere_windows = 0
+    bbox_valid_fractions: list[float] = []
 
     for tile_row in range(0, n_rows - TILE_SIZE + 1, TILE_SIZE):
         for tile_col in range(0, n_cols - TILE_SIZE + 1, TILE_SIZE):
+            total_windows += 1
             r0, r1 = tile_row, tile_row + TILE_SIZE
             c0, c1 = tile_col, tile_col + TILE_SIZE
 
             tile_valid = valid_mask[r0:r1, c0:c1]
-            if tile_valid.mean() < min_valid_fraction:
-                continue
-
             tile_lat = lat[r0:r1, c0:c1]
             tile_lon = lon[r0:r1, c0:c1]
+
+            valid_fraction = float(tile_valid.mean())
+            if valid_fraction >= min_valid_fraction:
+                valid_anywhere_windows += 1
+
             if not tile_in_bbox(tile_lat, tile_lon, bbox):
+                continue
+
+            bbox_windows += 1
+            bbox_valid_fractions.append(valid_fraction)
+            if valid_fraction < min_valid_fraction:
                 continue
 
             olci_tile = bands[:, r0:r1, c0:c1]  # (16, 42, 42)
@@ -263,7 +275,49 @@ def process_olci_product(
             )
             n_tiles += 1
 
+    if n_tiles == 0:
+        print_zero_tile_reason(
+            olci_row.product_name,
+            total_windows,
+            valid_anywhere_windows,
+            bbox_windows,
+            bbox_valid_fractions,
+            min_valid_fraction,
+        )
+
     return n_tiles
+
+
+def print_zero_tile_reason(
+    product_name: str,
+    total_windows: int,
+    valid_anywhere_windows: int,
+    bbox_windows: int,
+    bbox_valid_fractions: list[float],
+    min_valid_fraction: float,
+) -> None:
+    print(f"  zero tiles for {product_name}")
+    print(f"    total 42x42 windows checked: {total_windows}")
+    print(f"    windows passing valid threshold anywhere in swath: {valid_anywhere_windows}")
+    print(f"    windows with center inside bbox: {bbox_windows}")
+    if bbox_windows == 0:
+        print("    reason: no tile centers overlap the requested bbox")
+        return
+
+    passing_in_bbox = sum(1 for frac in bbox_valid_fractions if frac >= min_valid_fraction)
+    print(f"    bbox windows passing valid threshold: {passing_in_bbox}")
+    print(f"    bbox valid fraction min/median/max: {summarize_fractions(bbox_valid_fractions)}")
+    if passing_in_bbox == 0:
+        print("    reason: bbox tiles were below the valid-ocean/cloud threshold")
+    else:
+        print("    reason: bbox/quality checks passed, so check missing bands or write errors")
+
+
+def summarize_fractions(values: list[float]) -> str:
+    if not values:
+        return "NA"
+    arr = np.array(values, dtype=np.float32)
+    return f"{float(arr.min()):.3f}/{float(np.median(arr)):.3f}/{float(arr.max()):.3f}"
 
 
 def tile_in_bbox(
