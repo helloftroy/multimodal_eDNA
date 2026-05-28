@@ -86,6 +86,22 @@ _WQSF_REJECT = np.uint64(
     | 262144    # AC_FAIL
 )
 
+REJECT_FLAG_BITS = {
+    "INVALID": np.uint64(1),
+    "LAND": np.uint64(4),
+    "CLOUD": np.uint64(8),
+    "SNOW_ICE": np.uint64(16),
+    "INLAND_WATER": np.uint64(32),
+    "COASTLINE": np.uint64(64),
+    "SUSPECT": np.uint64(512),
+    "SATURATED": np.uint64(2048),
+    "HIGHGLINT": np.uint64(8192),
+    "AC_FAIL": np.uint64(262144),
+    "OCNN_FAIL": np.uint64(1048576),
+    "CLOUD_AMBIGUOUS": np.uint64(8388608),
+    "CLOUD_MARGIN": np.uint64(16777216),
+}
+
 # SLSTR quality_level: 4=acceptable, 5=best
 SLSTR_MIN_QUALITY = 4
 
@@ -221,6 +237,8 @@ def process_olci_product(
     bbox_windows = 0
     valid_anywhere_windows = 0
     bbox_valid_fractions: list[float] = []
+    failed_bbox_flag_counts = {name: 0 for name in REJECT_FLAG_BITS}
+    failed_bbox_pixels = 0
 
     for tile_row in range(0, n_rows - TILE_SIZE + 1, TILE_SIZE):
         for tile_col in range(0, n_cols - TILE_SIZE + 1, TILE_SIZE):
@@ -242,6 +260,10 @@ def process_olci_product(
             bbox_windows += 1
             bbox_valid_fractions.append(valid_fraction)
             if valid_fraction < min_valid_fraction:
+                failed_tile_flags = wqsf[r0:r1, c0:c1]
+                failed_bbox_pixels += failed_tile_flags.size
+                for name, bit in REJECT_FLAG_BITS.items():
+                    failed_bbox_flag_counts[name] += int(((failed_tile_flags & bit) != 0).sum())
                 continue
 
             olci_tile = bands[:, r0:r1, c0:c1]  # (16, 42, 42)
@@ -282,6 +304,8 @@ def process_olci_product(
             valid_anywhere_windows,
             bbox_windows,
             bbox_valid_fractions,
+            failed_bbox_flag_counts,
+            failed_bbox_pixels,
             min_valid_fraction,
         )
 
@@ -294,6 +318,8 @@ def print_zero_tile_reason(
     valid_anywhere_windows: int,
     bbox_windows: int,
     bbox_valid_fractions: list[float],
+    failed_bbox_flag_counts: dict[str, int],
+    failed_bbox_pixels: int,
     min_valid_fraction: float,
 ) -> None:
     print(f"  zero tiles for {product_name}")
@@ -309,6 +335,7 @@ def print_zero_tile_reason(
     print(f"    bbox valid fraction min/median/max: {summarize_fractions(bbox_valid_fractions)}")
     if passing_in_bbox == 0:
         print("    reason: bbox tiles were below the valid-ocean/cloud threshold")
+        print(f"    dominant rejection flags: {format_flag_summary(failed_bbox_flag_counts, failed_bbox_pixels)}")
     else:
         print("    reason: bbox/quality checks passed, so check missing bands or write errors")
 
@@ -318,6 +345,20 @@ def summarize_fractions(values: list[float]) -> str:
         return "NA"
     arr = np.array(values, dtype=np.float32)
     return f"{float(arr.min()):.3f}/{float(np.median(arr)):.3f}/{float(arr.max()):.3f}"
+
+
+def format_flag_summary(flag_counts: dict[str, int], total_pixels: int) -> str:
+    if total_pixels <= 0:
+        return "NA"
+    ranked = sorted(flag_counts.items(), key=lambda item: item[1], reverse=True)
+    parts = []
+    for name, count in ranked:
+        if count == 0:
+            continue
+        parts.append(f"{name}={count / total_pixels:.2%}")
+        if len(parts) == 4:
+            break
+    return ", ".join(parts) if parts else "none"
 
 
 def tile_in_bbox(
