@@ -114,6 +114,7 @@ def process_assay(assay: str, paths: dict[str, Path], args: argparse.Namespace) 
             collapsed_samples,
             collapsed_metadata,
             args.normalization,
+            args.min_keyfield_prevalence,
         )
         matrix_path.unlink(missing_ok=True)
 
@@ -326,6 +327,7 @@ def write_collapsed_keyfield_matrix(
     selected_samples: list[dict[str, str]],
     collapsed_metadata: dict[str, dict[str, str]],
     normalization: str,
+    min_keyfield_prevalence: int,
 ) -> Path:
     if not selected_samples:
         raise SystemExit("No samples passed collapse filters.")
@@ -362,17 +364,38 @@ def write_collapsed_keyfield_matrix(
     metadata_out = out_dir / f"{assay}_keyfield_metadata_filtered.csv"
     write_collapsed_metadata(collapsed_metadata, keyfields, matrix, metadata_out)
 
+    kept_asv_ids, keep_mask = prevalence_filter_asvs(matrix, asv_ids, min_keyfield_prevalence)
+    kept_asv_out = out_dir / f"{assay}_asv_ids_prevalence_ge{min_keyfield_prevalence}.txt"
+    write_lines(kept_asv_ids, kept_asv_out)
+    print(
+        f"Keeping {len(kept_asv_ids):,}/{len(asv_ids):,} ASVs "
+        f"present in >= {min_keyfield_prevalence} keyfield events",
+        flush=True,
+    )
+
     if normalization == "relative":
         table_out = out_dir / f"{assay}_keyfield_by_asv_relative.tsv.gz"
     elif normalization == "cpm":
         table_out = out_dir / f"{assay}_keyfield_by_asv_cpm.tsv.gz"
     else:
         table_out = out_dir / f"{assay}_keyfield_by_asv_raw_counts.tsv.gz"
-    write_keyfield_by_asv_table(matrix, keyfields, asv_ids, table_out, normalization)
+    write_keyfield_by_asv_table(matrix, keyfields, kept_asv_ids, keep_mask, table_out, normalization)
 
     print(f"Wrote collapsed metadata: {metadata_out}", flush=True)
+    print(f"Wrote kept ASV IDs: {kept_asv_out}", flush=True)
     print(f"Wrote collapsed ASV table: {table_out}", flush=True)
     return matrix_path
+
+
+def prevalence_filter_asvs(
+    matrix: np.memmap,
+    asv_ids: list[str],
+    min_keyfield_prevalence: int,
+) -> tuple[list[str], np.ndarray]:
+    prevalence = np.sum(matrix > 0, axis=0)
+    keep_mask = np.asarray(prevalence >= min_keyfield_prevalence)
+    kept_asv_ids = [asv_id for asv_id, keep in zip(asv_ids, keep_mask) if keep]
+    return kept_asv_ids, keep_mask
 
 
 def write_collapsed_metadata(
@@ -414,6 +437,7 @@ def write_keyfield_by_asv_table(
     matrix: np.memmap,
     keyfields: list[str],
     asv_ids: list[str],
+    keep_mask: np.ndarray,
     path: Path,
     normalization: str,
 ) -> None:
@@ -421,7 +445,7 @@ def write_keyfield_by_asv_table(
         writer = csv.writer(f, delimiter="\t")
         writer.writerow(["keyfield", *asv_ids])
         for i, keyfield in enumerate(keyfields):
-            values = np.asarray(matrix[i, :], dtype=np.float64)
+            values = np.asarray(matrix[i, keep_mask], dtype=np.float64)
             total = float(np.sum(values))
             if normalization == "relative":
                 out_values = values / total if total > 0 else values
@@ -516,6 +540,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--min-reads", type=int, default=5_000)
     parser.add_argument("--min-richness", type=int, default=50)
+    parser.add_argument(
+        "--min-keyfield-prevalence",
+        type=int,
+        default=5,
+        help="Keep ASV columns present in at least this many collapsed keyfield events.",
+    )
     parser.add_argument("--normalization", choices=["relative", "cpm", "none"], default="relative")
     return parser.parse_args()
 
