@@ -19,8 +19,7 @@ fish/model_runs/
 
 # Tree-model generated products and tables
 tree_model/products/
-tree_model/tree_fish_olci_manifest.csv
-tree_model/tree_training_table.csv
+tree_model/data/
 *.zip
 *.SEN3/
 *.npz

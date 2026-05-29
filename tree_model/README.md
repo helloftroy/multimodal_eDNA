@@ -6,8 +6,7 @@ Workflow:
 
 ```bash
 python tree_model/make_tree_manifest.py --fwc-csv /path/to/fwc_fim_2016_onward.csv
-python tree_model/download_tree_products.py --limit 5
-python tree_model/extract_tree_features.py --limit 20 --keep-products
+python tree_model/run_tree_feature_pipeline.py --limit-products 5 --overwrite
 ```
 
 The feature table uses one row per FWC FIM reference event. Satellite features
@@ -21,5 +20,11 @@ and presence columns:
 - `pinfish`
 - `blue_crab`
 
-Large downloaded OLCI products are saved under `tree_model/products/` and are
-ignored by git.
+Generated outputs are written under `tree_model/data/`:
+
+- `tree_fwc_fim_olci_manifest.csv`
+- `tree_training_table.csv`
+- `tree_pipeline_completed_products.csv`
+
+Large downloaded OLCI products are saved temporarily under `tree_model/products/`
+and deleted after each product by default.

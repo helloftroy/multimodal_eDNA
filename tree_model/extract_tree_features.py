@@ -27,9 +27,10 @@ sys.path.insert(0, str(REPO_DIR / "satellite"))
 from extract_tiles import load_geo, load_wqsf, ocean_pixel_mask  # noqa: E402
 
 
-MANIFEST_CSV = Path(__file__).resolve().parent / "tree_fwc_fim_olci_manifest.csv"
+DATA_DIR = Path(__file__).resolve().parent / "data"
+MANIFEST_CSV = DATA_DIR / "tree_fwc_fim_olci_manifest.csv"
 PRODUCTS_DIR = Path(__file__).resolve().parent / "products"
-OUT_CSV = Path(__file__).resolve().parent / "tree_training_table.csv"
+OUT_CSV = DATA_DIR / "tree_training_table.csv"
 WINDOW_SIZE = 5
 OLCI_BAND_STEMS = [
     "Oa01_reflectance",
@@ -52,10 +53,13 @@ OLCI_BAND_STEMS = [
 TARGET_COLUMNS = [
     "eucinostomus",
     "eucinostomus_present",
+    "eucinostomus_log1p",
     "pinfish",
     "pinfish_present",
+    "pinfish_log1p",
     "blue_crab",
     "blue_crab_present",
+    "blue_crab_log1p",
 ]
 
 

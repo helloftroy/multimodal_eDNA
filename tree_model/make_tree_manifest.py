@@ -9,12 +9,14 @@ from dataclasses import dataclass
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import math
 
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 FWC_FIM_CSV = REPO_DIR / "fish" / "fwc_fim_2016_onward.csv"
 CATALOGUE_CSV = REPO_DIR / "satellite" / "granite_data" / "catalogue.csv"
-OUT_CSV = Path(__file__).resolve().parent / "tree_fwc_fim_olci_manifest.csv"
+DATA_DIR = Path(__file__).resolve().parent / "data"
+OUT_CSV = DATA_DIR / "tree_fwc_fim_olci_manifest.csv"
 
 TOP_SPECIES = [
     ("Eucinostomus spp.", "eucinostomus"),
@@ -126,6 +128,7 @@ def build_manifest(
         for col in target_columns:
             row[col] = f"{event.targets[col]:.6g}"
             row[f"{col}_present"] = "1" if event.targets[col] > 0 else "0"
+            row[f"{col}_log1p"] = f"{math.log1p(event.targets[col]):.8g}"
         rows.append(row)
 
     return rows
@@ -186,10 +189,13 @@ def write_manifest(rows: list[dict[str, str]], path: Path) -> None:
         "product_before_fish",
         "eucinostomus",
         "eucinostomus_present",
+        "eucinostomus_log1p",
         "pinfish",
         "pinfish_present",
+        "pinfish_log1p",
         "blue_crab",
         "blue_crab_present",
+        "blue_crab_log1p",
     ]
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)

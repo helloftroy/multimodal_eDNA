@@ -17,7 +17,7 @@ sys.path.insert(0, str(REPO_DIR / "satellite"))
 from auth import DOWNLOAD_BASE_URL, get_access_token, ssl_context  # noqa: E402
 
 
-MANIFEST_CSV = Path(__file__).resolve().parent / "tree_fish_olci_manifest.csv"
+MANIFEST_CSV = Path(__file__).resolve().parent / "data" / "tree_fwc_fim_olci_manifest.csv"
 PRODUCTS_DIR = Path(__file__).resolve().parent / "products"
 
 
