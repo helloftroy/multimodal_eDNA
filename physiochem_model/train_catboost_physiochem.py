@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Train CatBoost regressors for physiochem targets from OLCI summary features."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+INPUT_CSV = DATA_DIR / "physiochem_training_table.csv"
+RUNS_DIR = Path(__file__).resolve().parent / "runs"
+
+TARGET_COLUMNS = [
+    "temp",
+    "sal",
+    "o2_ctd",
+    "nh4",
+    "po4",
+    "no3_no2",
+    "no3",
+    "no2",
+    "si",
+    "chl",
+    "pheo",
+]
+
+DROP_COLUMNS = {
+    "sample_id",
+    "sample_time",
+    "product_name",
+    "product_start_utc",
+    *TARGET_COLUMNS,
+}
+CAT_FEATURES = ["depth_class", "cruise_id", "product_before_sample"]
+
+
+def main() -> None:
+    args = parse_args()
+    cb = import_catboost()
+    rows = read_rows(args.input_csv)
+    if not rows:
+        raise SystemExit(f"No rows found in {args.input_csv}")
+
+    rows = filter_rows(rows, args.min_valid_fraction)
+    if args.limit_rows:
+        rows = rows[: args.limit_rows]
+    if not rows:
+        raise SystemExit("No rows left after filtering.")
+
+    target_cols = args.targets or TARGET_COLUMNS
+    feature_cols = infer_feature_columns(rows, target_cols)
+    cat_features = [col for col in CAT_FEATURES if col in feature_cols]
+    train_rows, val_rows, test_rows = split_by_year(rows, args.val_year, args.test_year)
+
+    run_dir = make_run_dir(args.out_dir)
+    save_feature_list(run_dir / "feature_columns.txt", feature_cols, cat_features)
+
+    print(f"Rows after feature-quality filtering: {len(rows):,}")
+    print(f"Train/val/test rows before target-specific missingness: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
+    print(f"Feature columns: {len(feature_cols):,}")
+    print(f"Categorical features: {cat_features}")
+    print(f"Targets: {target_cols}")
+    print(f"Run dir: {run_dir}")
+
+    all_metrics = {}
+    for target in target_cols:
+        target_train = rows_with_target(train_rows, target)
+        target_val = rows_with_target(val_rows, target)
+        target_test = rows_with_target(test_rows, target)
+        if len(target_train) < args.min_train_rows or len(target_val) < args.min_eval_rows:
+            print(
+                f"\n=== Skipping {target}: "
+                f"{len(target_train):,} train / {len(target_val):,} val rows ==="
+            )
+            continue
+
+        print(f"\n=== Training target: {target} ===")
+        print(f"Target rows train/val/test: {len(target_train):,}/{len(target_val):,}/{len(target_test):,}")
+        model, metrics = train_one_target(
+            cb,
+            target,
+            target_train,
+            target_val,
+            target_test,
+            feature_cols,
+            cat_features,
+            args,
+            run_dir,
+        )
+        all_metrics[target] = metrics
+        model.save_model(run_dir / f"{target}.cbm")
+
+    with (run_dir / "metrics.json").open("w") as f:
+        json.dump(all_metrics, f, indent=2)
+    print(f"\nSaved metrics: {run_dir / 'metrics.json'}")
+
+
+def import_catboost():
+    try:
+        import catboost
+        return catboost
+    except ImportError as exc:
+        raise SystemExit(
+            "catboost is not installed. Try:\n"
+            "  python -m pip install catboost scikit-learn\n"
+            "or with conda/mamba:\n"
+            "  conda install -c conda-forge catboost scikit-learn"
+        ) from exc
+
+
+def read_rows(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float) -> list[dict[str, str]]:
+    kept = []
+    for row in rows:
+        try:
+            valid_fraction = float(row.get("valid_fraction_5x5", "0") or 0)
+        except ValueError:
+            valid_fraction = 0.0
+        if valid_fraction >= min_valid_fraction:
+            kept.append(row)
+    return kept
+
+
+def rows_with_target(rows: list[dict[str, str]], target: str) -> list[dict[str, str]]:
+    return [row for row in rows if is_number(row.get(target, ""))]
+
+
+def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) -> list[str]:
+    target_set = set(target_cols) | set(TARGET_COLUMNS)
+    cols = []
+    for col in rows[0]:
+        if col in DROP_COLUMNS or col in target_set:
+            continue
+        if col.endswith("_mean_5x5") or col in {
+            "sample_year",
+            "sample_month",
+            "sample_dayofyear",
+            "lat",
+            "lon",
+            "depth",
+            "depth_class",
+            "cruise_id",
+            "product_time_gap_days",
+            "product_before_sample",
+            "nearest_pixel_distance_km",
+            "nearest_pixel_lat",
+            "nearest_pixel_lon",
+            "window_rows",
+            "window_cols",
+            "valid_fraction_5x5",
+            "product_dayofyear",
+        }:
+            cols.append(col)
+    return cols
+
+
+def split_by_year(
+    rows: list[dict[str, str]],
+    val_year: int,
+    test_year: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    train = []
+    val = []
+    test = []
+    for row in rows:
+        year = int(row["sample_year"])
+        if year == test_year:
+            test.append(row)
+        elif year == val_year:
+            val.append(row)
+        else:
+            train.append(row)
+    return train, val, test
+
+
+def train_one_target(
+    cb,
+    target: str,
+    train_rows: list[dict[str, str]],
+    val_rows: list[dict[str, str]],
+    test_rows: list[dict[str, str]],
+    feature_cols: list[str],
+    cat_features: list[str],
+    args: argparse.Namespace,
+    run_dir: Path,
+):
+    train_pool = make_pool(cb, train_rows, feature_cols, target, cat_features)
+    val_pool = make_pool(cb, val_rows, feature_cols, target, cat_features)
+    test_pool = make_pool(cb, test_rows, feature_cols, target, cat_features) if test_rows else None
+
+    model = cb.CatBoostRegressor(
+        iterations=args.iterations,
+        learning_rate=args.learning_rate,
+        depth=args.depth,
+        loss_function="RMSE",
+        eval_metric="RMSE",
+        random_seed=args.seed,
+        od_type="Iter",
+        od_wait=args.early_stopping_rounds,
+        verbose=args.verbose_every,
+        train_dir=str(run_dir / f"catboost_info_{target}"),
+        allow_writing_files=True,
+    )
+    model.fit(train_pool, eval_set=val_pool, use_best_model=True)
+
+    metrics = {
+        "best_iteration": model.get_best_iteration(),
+        "best_score": model.get_best_score(),
+        "validation": evaluate_model(model, val_pool),
+    }
+    if test_pool is not None:
+        metrics["test"] = evaluate_model(model, test_pool)
+
+    save_feature_importance(model, feature_cols, run_dir / f"{target}_feature_importance.csv")
+    print(json.dumps(metrics, indent=2))
+    return model, metrics
+
+
+def make_pool(cb, rows: list[dict[str, str]], feature_cols: list[str], target: str, cat_features: list[str]):
+    X = [[parse_feature(row.get(col, ""), col) for col in feature_cols] for row in rows]
+    y = [float(row[target]) for row in rows]
+    cat_indices = [feature_cols.index(col) for col in cat_features]
+    return cb.Pool(X, label=y, feature_names=feature_cols, cat_features=cat_indices)
+
+
+def parse_feature(value: str, col: str):
+    if col in CAT_FEATURES:
+        return value or "NA"
+    if value in ("", "NA", "nan", "NaN"):
+        return math.nan
+    return float(value)
+
+
+def evaluate_model(model, pool) -> dict[str, float]:
+    if pool.num_row() == 0:
+        return {}
+    labels = pool.get_label()
+    preds = model.predict(pool)
+    return regression_metrics(labels, preds)
+
+
+def regression_metrics(y_true, y_pred) -> dict[str, float]:
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+    return {
+        "rmse": float(mean_squared_error(y_true, y_pred, squared=False)),
+        "mae": float(mean_absolute_error(y_true, y_pred)),
+        "r2": float(r2_score(y_true, y_pred)),
+    }
+
+
+def save_feature_importance(model, feature_cols: list[str], path: Path) -> None:
+    importances = model.get_feature_importance()
+    rows = sorted(zip(feature_cols, importances), key=lambda item: item[1], reverse=True)
+    with path.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["feature", "importance"])
+        writer.writerows(rows)
+
+
+def save_feature_list(path: Path, feature_cols: list[str], cat_features: list[str]) -> None:
+    with path.open("w") as f:
+        f.write("feature_columns\n")
+        for col in feature_cols:
+            marker = " categorical" if col in cat_features else ""
+            f.write(f"{col}{marker}\n")
+
+
+def make_run_dir(base: Path) -> Path:
+    run_dir = base / datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+def is_number(value: str | None) -> bool:
+    if value in (None, "", "NA", "nan", "NaN"):
+        return False
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input-csv", type=Path, default=INPUT_CSV)
+    parser.add_argument("--out-dir", type=Path, default=RUNS_DIR)
+    parser.add_argument("--targets", nargs="+", choices=TARGET_COLUMNS)
+    parser.add_argument("--min-valid-fraction", type=float, default=0.8)
+    parser.add_argument("--min-train-rows", type=int, default=100)
+    parser.add_argument("--min-eval-rows", type=int, default=20)
+    parser.add_argument("--val-year", type=int, default=2022)
+    parser.add_argument("--test-year", type=int, default=2023)
+    parser.add_argument("--iterations", type=int, default=1000)
+    parser.add_argument("--learning-rate", type=float, default=0.05)
+    parser.add_argument("--depth", type=int, default=6)
+    parser.add_argument("--early-stopping-rounds", type=int, default=50)
+    parser.add_argument("--verbose-every", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--limit-rows", type=int)
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    main()

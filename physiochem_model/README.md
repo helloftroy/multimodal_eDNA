@@ -1,0 +1,47 @@
+# Physiochem Tree Baseline
+
+This folder builds a CatBoost-ready table for SFER physiochemical measurements
+matched to Sentinel-3 OLCI products.
+
+The pipeline is intentionally separate from `tree_model/` so the fish baseline
+can keep running without mixing outputs. It uses the same idea: download one
+OLCI zip, extract 5x5 reflectance summaries around each sample location, append
+to one CSV, then delete the product.
+
+## Targets
+
+The current targets are:
+
+`temp`, `sal`, `o2_ctd`, `nh4`, `po4`, `no3_no2`, `no3`, `no2`, `si`, `chl`,
+`pheo`
+
+`o2_disc` is intentionally excluded because it is almost entirely missing.
+
+## Typical Run
+
+From the repo root:
+
+```bash
+python physiochem_model/make_physiochem_manifest.py \
+  --physiochem-csv ../physiochem/SFER_physiochem_clean_wide.csv
+
+python physiochem_model/run_physiochem_feature_pipeline.py
+```
+
+If the token expires or the job stops, resume with:
+
+```bash
+python physiochem_model/run_physiochem_feature_pipeline.py
+```
+
+Failed products are skipped on resume unless you ask to retry them:
+
+```bash
+python physiochem_model/run_physiochem_feature_pipeline.py --retry-failed
+```
+
+Train CatBoost regressors after the feature table exists:
+
+```bash
+python physiochem_model/train_catboost_physiochem.py
+```

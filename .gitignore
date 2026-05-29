@@ -21,6 +21,11 @@ fish/model_runs/
 tree_model/products/
 tree_model/data/
 tree_model/runs/
+
+# Physiochem-model generated products and tables
+physiochem_model/products/
+physiochem_model/data/
+physiochem_model/runs/
 *.zip
 *.SEN3/
 *.npz
