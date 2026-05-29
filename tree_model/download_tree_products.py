@@ -71,13 +71,18 @@ def product_path(product_name: str, products_dir: Path) -> Path:
 def download_product(product_id: str, dest: Path, token: str) -> None:
     url = f"{DOWNLOAD_BASE_URL}({product_id})/$value"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    tmp = dest.with_suffix(dest.suffix + ".part")
     try:
-        with urllib.request.urlopen(req, timeout=300, context=ssl_context()) as resp, dest.open("wb") as out:
+        with urllib.request.urlopen(req, timeout=300, context=ssl_context()) as resp, tmp.open("wb") as out:
             while chunk := resp.read(1024 * 1024):
                 out.write(chunk)
+        tmp.replace(dest)
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def parse_args() -> argparse.Namespace:
