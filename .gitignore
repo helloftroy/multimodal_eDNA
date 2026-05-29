@@ -26,6 +26,10 @@ tree_model/runs/
 physiochem_model/products/
 physiochem_model/data/
 physiochem_model/runs/
+
+# Large eDNA inputs and processed matrices
+eDNA_processing/data/
+../eDNA/processed/
 *.zip
 *.SEN3/
 *.npz
