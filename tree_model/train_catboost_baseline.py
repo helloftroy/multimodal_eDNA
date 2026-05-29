@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Train CatBoost baselines from the tree-model feature table.
+
+This script trains one model per target. By default it uses the binary
+presence targets for the top three FWC FIM species and prints training progress
+to the terminal.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+INPUT_CSV = DATA_DIR / "tree_training_table.csv"
+RUNS_DIR = Path(__file__).resolve().parent / "runs"
+
+PRESENCE_TARGETS = ["eucinostomus_present", "pinfish_present", "blue_crab_present"]
+LOG_COUNT_TARGETS = ["eucinostomus_log1p", "pinfish_log1p", "blue_crab_log1p"]
+RAW_COUNT_TARGETS = ["eucinostomus", "pinfish", "blue_crab"]
+ALL_TARGETS = PRESENCE_TARGETS + LOG_COUNT_TARGETS + RAW_COUNT_TARGETS
+
+CAT_FEATURES = ["gear", "product_before_fish"]
+DROP_COLUMNS = {
+    "fish_event_id",
+    "fish_time",
+    "product_name",
+    "product_start_utc",
+    *ALL_TARGETS,
+}
+
+
+def main() -> None:
+    args = parse_args()
+    cb = import_catboost()
+    rows = read_rows(args.input_csv)
+    if not rows:
+        raise SystemExit(f"No rows found in {args.input_csv}")
+
+    rows = filter_rows(rows, args.min_valid_fraction)
+    if args.limit_rows:
+        rows = rows[: args.limit_rows]
+    if not rows:
+        raise SystemExit("No rows left after filtering.")
+
+    target_cols = target_columns(args.target_mode)
+    feature_cols = infer_feature_columns(rows, target_cols)
+    cat_features = [col for col in CAT_FEATURES if col in feature_cols]
+
+    train_rows, val_rows, test_rows = split_by_year(rows, args.val_year, args.test_year)
+    run_dir = make_run_dir(args.out_dir)
+    save_feature_list(run_dir / "feature_columns.txt", feature_cols, cat_features)
+
+    print(f"Rows after filtering: {len(rows):,}")
+    print(f"Train/val/test rows: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
+    print(f"Feature columns: {len(feature_cols):,}")
+    print(f"Categorical features: {cat_features}")
+    print(f"Targets: {target_cols}")
+    print(f"Run dir: {run_dir}")
+
+    all_metrics = {}
+    for target in target_cols:
+        print(f"\n=== Training target: {target} ===")
+        model, metrics = train_one_target(
+            cb,
+            target,
+            train_rows,
+            val_rows,
+            test_rows,
+            feature_cols,
+            cat_features,
+            args,
+            run_dir,
+        )
+        all_metrics[target] = metrics
+        model.save_model(run_dir / f"{target}.cbm")
+
+    with (run_dir / "metrics.json").open("w") as f:
+        json.dump(all_metrics, f, indent=2)
+    print(f"\nSaved metrics: {run_dir / 'metrics.json'}")
+
+
+def import_catboost():
+    try:
+        import catboost
+        return catboost
+    except ImportError as exc:
+        raise SystemExit(
+            "catboost is not installed. Try:\n"
+            "  python -m pip install catboost scikit-learn\n"
+            "or with conda/mamba:\n"
+            "  conda install -c conda-forge catboost scikit-learn"
+        ) from exc
+
+
+def read_rows(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float) -> list[dict[str, str]]:
+    kept = []
+    for row in rows:
+        try:
+            valid_fraction = float(row.get("valid_fraction_5x5", "0") or 0)
+        except ValueError:
+            valid_fraction = 0.0
+        if valid_fraction < min_valid_fraction:
+            continue
+        kept.append(row)
+    return kept
+
+
+def target_columns(mode: str) -> list[str]:
+    if mode == "presence":
+        return PRESENCE_TARGETS
+    if mode == "log_count":
+        return LOG_COUNT_TARGETS
+    if mode == "raw_count":
+        return RAW_COUNT_TARGETS
+    raise ValueError(mode)
+
+
+def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) -> list[str]:
+    sample = rows[0]
+    target_set = set(target_cols) | set(ALL_TARGETS)
+    cols = []
+    for col in sample:
+        if col in DROP_COLUMNS or col in target_set:
+            continue
+        if col.endswith("_mean_5x5") or col in {
+            "fish_year",
+            "fish_month",
+            "fish_dayofyear",
+            "fish_lat",
+            "fish_lon",
+            "gear",
+            "product_time_gap_days",
+            "product_before_fish",
+            "nearest_pixel_distance_km",
+            "nearest_pixel_lat",
+            "nearest_pixel_lon",
+            "window_rows",
+            "window_cols",
+            "valid_fraction_5x5",
+            "product_dayofyear",
+        }:
+            cols.append(col)
+    return cols
+
+
+def split_by_year(
+    rows: list[dict[str, str]],
+    val_year: int,
+    test_year: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+    train = []
+    val = []
+    test = []
+    for row in rows:
+        year = int(row["fish_year"])
+        if year == test_year:
+            test.append(row)
+        elif year == val_year:
+            val.append(row)
+        else:
+            train.append(row)
+    return train, val, test
+
+
+def train_one_target(
+    cb,
+    target: str,
+    train_rows: list[dict[str, str]],
+    val_rows: list[dict[str, str]],
+    test_rows: list[dict[str, str]],
+    feature_cols: list[str],
+    cat_features: list[str],
+    args: argparse.Namespace,
+    run_dir: Path,
+):
+    is_classifier = target.endswith("_present")
+    model_cls = cb.CatBoostClassifier if is_classifier else cb.CatBoostRegressor
+    loss_function = "Logloss" if is_classifier else "RMSE"
+    eval_metric = "AUC" if is_classifier else "RMSE"
+
+    train_pool = make_pool(cb, train_rows, feature_cols, target, cat_features)
+    val_pool = make_pool(cb, val_rows, feature_cols, target, cat_features)
+    test_pool = make_pool(cb, test_rows, feature_cols, target, cat_features) if test_rows else None
+
+    model = model_cls(
+        iterations=args.iterations,
+        learning_rate=args.learning_rate,
+        depth=args.depth,
+        loss_function=loss_function,
+        eval_metric=eval_metric,
+        random_seed=args.seed,
+        od_type="Iter",
+        od_wait=args.early_stopping_rounds,
+        verbose=args.verbose_every,
+        train_dir=str(run_dir / f"catboost_info_{target}"),
+        allow_writing_files=True,
+    )
+    model.fit(train_pool, eval_set=val_pool, use_best_model=True)
+
+    metrics = {
+        "best_iteration": model.get_best_iteration(),
+        "best_score": model.get_best_score(),
+        "validation": evaluate_model(model, val_pool, is_classifier),
+    }
+    if test_pool is not None:
+        metrics["test"] = evaluate_model(model, test_pool, is_classifier)
+
+    save_feature_importance(model, feature_cols, run_dir / f"{target}_feature_importance.csv")
+    print(json.dumps(metrics, indent=2))
+    return model, metrics
+
+
+def make_pool(cb, rows: list[dict[str, str]], feature_cols: list[str], target: str, cat_features: list[str]):
+    X = [[parse_feature(row.get(col, ""), col) for col in feature_cols] for row in rows]
+    y = [float(row[target] or 0.0) for row in rows]
+    cat_indices = [feature_cols.index(col) for col in cat_features]
+    return cb.Pool(X, label=y, feature_names=feature_cols, cat_features=cat_indices)
+
+
+def parse_feature(value: str, col: str):
+    if col in CAT_FEATURES:
+        return value or "NA"
+    if value in ("", "NA", "nan", "NaN"):
+        return math.nan
+    return float(value)
+
+
+def evaluate_model(model, pool, is_classifier: bool) -> dict[str, float]:
+    if pool.num_row() == 0:
+        return {}
+    labels = pool.get_label()
+    preds = model.predict_proba(pool)[:, 1] if is_classifier else model.predict(pool)
+    if is_classifier:
+        return binary_metrics(labels, preds)
+    return regression_metrics(labels, preds)
+
+
+def binary_metrics(y_true, y_score) -> dict[str, float]:
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    metrics = {"average_precision": float(average_precision_score(y_true, y_score))}
+    if len(set(y_true)) > 1:
+        metrics["roc_auc"] = float(roc_auc_score(y_true, y_score))
+    return metrics
+
+
+def regression_metrics(y_true, y_pred) -> dict[str, float]:
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+    return {
+        "rmse": float(mean_squared_error(y_true, y_pred, squared=False)),
+        "mae": float(mean_absolute_error(y_true, y_pred)),
+        "r2": float(r2_score(y_true, y_pred)),
+    }
+
+
+def save_feature_importance(model, feature_cols: list[str], path: Path) -> None:
+    importances = model.get_feature_importance()
+    rows = sorted(zip(feature_cols, importances), key=lambda item: item[1], reverse=True)
+    with path.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["feature", "importance"])
+        writer.writerows(rows)
+
+
+def save_feature_list(path: Path, feature_cols: list[str], cat_features: list[str]) -> None:
+    with path.open("w") as f:
+        f.write("feature_columns\n")
+        for col in feature_cols:
+            marker = " categorical" if col in cat_features else ""
+            f.write(f"{col}{marker}\n")
+
+
+def make_run_dir(base: Path) -> Path:
+    run_dir = base / datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input-csv", type=Path, default=INPUT_CSV)
+    parser.add_argument("--out-dir", type=Path, default=RUNS_DIR)
+    parser.add_argument(
+        "--target-mode",
+        choices=["presence", "log_count", "raw_count"],
+        default="presence",
+    )
+    parser.add_argument("--min-valid-fraction", type=float, default=0.8)
+    parser.add_argument("--val-year", type=int, default=2022)
+    parser.add_argument("--test-year", type=int, default=2023)
+    parser.add_argument("--iterations", type=int, default=1000)
+    parser.add_argument("--learning-rate", type=float, default=0.05)
+    parser.add_argument("--depth", type=int, default=6)
+    parser.add_argument("--early-stopping-rounds", type=int, default=50)
+    parser.add_argument("--verbose-every", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--limit-rows", type=int)
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    main()

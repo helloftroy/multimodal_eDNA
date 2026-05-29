@@ -7,6 +7,7 @@ Workflow:
 ```bash
 python tree_model/make_tree_manifest.py --fwc-csv /path/to/fwc_fim_2016_onward.csv
 python tree_model/run_tree_feature_pipeline.py --limit-products 5 --overwrite
+python tree_model/train_catboost_baseline.py --target-mode presence
 ```
 
 The feature table uses one row per FWC FIM reference event. Satellite features
@@ -28,3 +29,6 @@ Generated outputs are written under `tree_model/data/`:
 
 Large downloaded OLCI products are saved temporarily under `tree_model/products/`
 and deleted after each product by default.
+
+The CatBoost trainer prints progress to the terminal and writes models,
+metrics, and feature importances under `tree_model/runs/`.

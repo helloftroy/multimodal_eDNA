@@ -20,6 +20,7 @@ fish/model_runs/
 # Tree-model generated products and tables
 tree_model/products/
 tree_model/data/
+tree_model/runs/
 *.zip
 *.SEN3/
 *.npz
