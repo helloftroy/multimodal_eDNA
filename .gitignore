@@ -16,6 +16,11 @@ satellite/granite_data/*.log
 fish/*.csv
 !fish/*manifest*.csv
 fish/model_runs/
+
+# Tree-model generated products and tables
+tree_model/products/
+tree_model/tree_fish_olci_manifest.csv
+tree_model/tree_training_table.csv
 *.zip
 *.SEN3/
 *.npz
