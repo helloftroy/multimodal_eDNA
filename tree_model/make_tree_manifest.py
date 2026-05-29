@@ -1,30 +1,25 @@
 #!/usr/bin/env python3
-"""Create a fish-event-to-OLCI manifest for tree-model baselines.
-
-Each output row is one CRCP station/date event with top-3 fish abundance labels
-and the nearest Sentinel-3 OLCI product by time. Products are chosen from the
-existing satellite/granite_data/catalogue.csv. Spatial matching to the exact
-fish lat/lon happens later during feature extraction, after the .zip is opened.
-"""
+"""Create an FWC FIM fish-event-to-OLCI manifest for tree-model baselines."""
 
 from __future__ import annotations
 
 import argparse
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 REPO_DIR = Path(__file__).resolve().parents[1]
-CRCP_CSV = REPO_DIR / "fish" / "CRCP_Reef_Fish_Surveys_Florida_0941_6202_3050.csv"
+FWC_FIM_CSV = REPO_DIR / "fish" / "fwc_fim_2016_onward.csv"
 CATALOGUE_CSV = REPO_DIR / "satellite" / "granite_data" / "catalogue.csv"
-OUT_CSV = Path(__file__).resolve().parent / "tree_fish_olci_manifest.csv"
+OUT_CSV = Path(__file__).resolve().parent / "tree_fwc_fim_olci_manifest.csv"
 
 TOP_SPECIES = [
-    ("Coryphopterus personatus", "masked_goby"),
-    ("Thalassoma bifasciatum", "bluehead"),
-    ("Stegastes partitus", "bicolor_damselfish"),
+    ("Eucinostomus spp.", "eucinostomus"),
+    ("Lagodon rhomboides", "pinfish"),
+    ("Callinectes sapidus", "blue_crab"),
 ]
 
 
@@ -35,69 +30,58 @@ class FishEvent:
     lat: float
     lon: float
     targets: dict[str, float]
-    region: str
-    sub_region: str
+    gear: str
 
 
 def main() -> None:
     args = parse_args()
-    fish_events = load_fish_events(args.crcp_csv)
+    fish_events = load_fwc_events(args.fwc_csv)
     products = load_olci_products(args.catalogue_csv)
-    rows = build_manifest(fish_events, products, args.max_days)
+    rows = build_manifest(fish_events, index_products_by_day(products), args.max_days)
     write_manifest(rows, args.out_csv)
 
     unique_products = {row["product_id"] for row in rows}
-    print(f"CRCP fish events: {len(fish_events):,}")
+    print(f"FWC FIM events: {len(fish_events):,}")
     print(f"OLCI products in catalogue: {len(products):,}")
     print(f"Matched fish events: {len(rows):,}")
     print(f"Unique OLCI downloads needed: {len(unique_products):,}")
     print(f"Wrote: {args.out_csv}")
 
 
-def load_fish_events(path: Path) -> list[FishEvent]:
+def load_fwc_events(path: Path) -> list[FishEvent]:
     species_names = {name for name, _ in TOP_SPECIES}
-    by_key: dict[tuple[str, str, str, str, str], FishEvent] = {}
+    by_ref: dict[str, FishEvent] = {}
 
     with path.open(newline="", errors="replace") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if row.get("time") == "UTC" or row.get("latitude") == "degrees_north":
-                continue
             try:
-                event_time = parse_utc(row["time"])
-                lat = float(row["latitude"])
-                lon = float(row["longitude"])
-                num = float(row["NUM"] or 0.0)
+                event_time = parse_fwc_date(row["Sampling_Date_UTC"])
+                lat = float(row["Latitude"])
+                lon = float(row["Longitude"])
+                total = float(row["TotalNum"] or 0.0)
             except ValueError:
                 continue
 
-            key = (
-                row["time"],
-                f"{lat:.6f}",
-                f"{lon:.6f}",
-                row["PRIMARY_SAMPLE_UNIT"],
-                row["STATION_NR"],
-            )
-            event = by_key.get(key)
+            ref = row["Reference"]
+            event = by_ref.get(ref)
             if event is None:
-                event_id = f"{row['PRIMARY_SAMPLE_UNIT']}_{row['STATION_NR']}_{event_time.strftime('%Y%m%d')}"
                 event = FishEvent(
-                    event_id=event_id,
+                    event_id=ref,
                     time=event_time,
                     lat=lat,
                     lon=lon,
                     targets={short: 0.0 for _, short in TOP_SPECIES},
-                    region=row["REGION_DESCRIPTION"] or row["REGION"],
-                    sub_region=row["SUB_REGION_NAME"],
+                    gear=row.get("Gear", ""),
                 )
-                by_key[key] = event
+                by_ref[ref] = event
 
-            sci_name = row["SCIENTIFIC_NAME"].strip()
+            sci_name = row["Scientificname"].strip()
             if sci_name in species_names:
                 short = next(short for name, short in TOP_SPECIES if name == sci_name)
-                event.targets[short] += num
+                event.targets[short] += total
 
-    return sorted(by_key.values(), key=lambda event: event.time)
+    return sorted(by_ref.values(), key=lambda event: event.time)
 
 
 def load_olci_products(path: Path) -> list[dict[str, str]]:
@@ -114,14 +98,14 @@ def load_olci_products(path: Path) -> list[dict[str, str]]:
 
 def build_manifest(
     fish_events: list[FishEvent],
-    products: list[dict[str, str]],
+    products_by_day: dict[datetime, list[dict[str, str]]],
     max_days: float,
 ) -> list[dict[str, str]]:
     target_columns = [short for _, short in TOP_SPECIES]
     rows = []
 
     for event in fish_events:
-        product, gap_days = closest_product(event.time, products, max_days)
+        product, gap_days = closest_product(event.time, products_by_day, max_days)
         if product is None:
             continue
 
@@ -131,8 +115,7 @@ def build_manifest(
             "fish_date": event.time.date().isoformat(),
             "fish_lat": f"{event.lat:.6f}",
             "fish_lon": f"{event.lon:.6f}",
-            "region": event.region,
-            "sub_region": event.sub_region,
+            "gear": event.gear,
             "product_id": product["product_id"],
             "product_name": product["product_name"],
             "product_start_utc": product["start_utc"],
@@ -142,19 +125,35 @@ def build_manifest(
         }
         for col in target_columns:
             row[col] = f"{event.targets[col]:.6g}"
+            row[f"{col}_present"] = "1" if event.targets[col] > 0 else "0"
         rows.append(row)
 
     return rows
 
 
+def index_products_by_day(products: list[dict[str, str]]) -> dict[datetime, list[dict[str, str]]]:
+    by_day = defaultdict(list)
+    for product in products:
+        dt = product["start_dt"]
+        day = datetime(dt.year, dt.month, dt.day, tzinfo=timezone.utc)
+        by_day[day].append(product)
+    return by_day
+
+
 def closest_product(
     event_time: datetime,
-    products: list[dict[str, str]],
+    products_by_day: dict[datetime, list[dict[str, str]]],
     max_days: float,
 ) -> tuple[dict[str, str] | None, float]:
     best = None
     best_score = None
-    for product in products:
+    event_day = datetime(event_time.year, event_time.month, event_time.day, tzinfo=timezone.utc)
+    search_days = int(max_days) + 2
+    candidates = []
+    for delta in range(-search_days, search_days + 1):
+        candidates.extend(products_by_day.get(event_day + timedelta(days=delta), []))
+
+    for product in candidates:
         gap_seconds = (product["start_dt"] - event_time).total_seconds()
         gap_days = gap_seconds / 86400.0
         abs_gap_days = abs(gap_days)
@@ -178,22 +177,28 @@ def write_manifest(rows: list[dict[str, str]], path: Path) -> None:
         "fish_date",
         "fish_lat",
         "fish_lon",
-        "region",
-        "sub_region",
+        "gear",
         "product_id",
         "product_name",
         "product_start_utc",
         "product_end_utc",
         "product_time_gap_days",
         "product_before_fish",
-        "masked_goby",
-        "bluehead",
-        "bicolor_damselfish",
+        "eucinostomus",
+        "eucinostomus_present",
+        "pinfish",
+        "pinfish_present",
+        "blue_crab",
+        "blue_crab_present",
     ]
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def parse_fwc_date(value: str) -> datetime:
+    return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
 
 
 def parse_utc(value: str) -> datetime:
@@ -202,7 +207,7 @@ def parse_utc(value: str) -> datetime:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--crcp-csv", type=Path, default=CRCP_CSV)
+    parser.add_argument("--fwc-csv", type=Path, default=FWC_FIM_CSV)
     parser.add_argument("--catalogue-csv", type=Path, default=CATALOGUE_CSV)
     parser.add_argument("--out-csv", type=Path, default=OUT_CSV)
     parser.add_argument("--max-days", type=float, default=3.0)

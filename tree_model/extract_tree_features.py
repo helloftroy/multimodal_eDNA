@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO_DIR / "satellite"))
 from extract_tiles import load_geo, load_wqsf, ocean_pixel_mask  # noqa: E402
 
 
-MANIFEST_CSV = Path(__file__).resolve().parent / "tree_fish_olci_manifest.csv"
+MANIFEST_CSV = Path(__file__).resolve().parent / "tree_fwc_fim_olci_manifest.csv"
 PRODUCTS_DIR = Path(__file__).resolve().parent / "products"
 OUT_CSV = Path(__file__).resolve().parent / "tree_training_table.csv"
 WINDOW_SIZE = 5
@@ -49,7 +49,14 @@ OLCI_BAND_STEMS = [
     "Oa18_reflectance",
     "Oa21_reflectance",
 ]
-TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
+TARGET_COLUMNS = [
+    "eucinostomus",
+    "eucinostomus_present",
+    "pinfish",
+    "pinfish_present",
+    "blue_crab",
+    "blue_crab_present",
+]
 
 
 def main() -> None:
@@ -183,8 +190,7 @@ def summarize_window(
         "fish_dayofyear": str(fish_time.timetuple().tm_yday),
         "fish_lat": row["fish_lat"],
         "fish_lon": row["fish_lon"],
-        "region": row["region"],
-        "sub_region": row["sub_region"],
+        "gear": row.get("gear", ""),
         "product_name": row["product_name"],
         "product_start_utc": row["product_start_utc"],
         "product_time_gap_days": row["product_time_gap_days"],
@@ -239,8 +245,7 @@ def write_features(rows: list[dict[str, str]], path: Path) -> None:
         "fish_dayofyear",
         "fish_lat",
         "fish_lon",
-        "region",
-        "sub_region",
+        "gear",
         "product_name",
         "product_start_utc",
         "product_time_gap_days",
