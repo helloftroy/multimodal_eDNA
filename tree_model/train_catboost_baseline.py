@@ -133,7 +133,7 @@ def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) ->
     for col in sample:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if col.endswith("_mean_5x5") or col in {
+        if reflectance_mean_feature(col) or col in {
             "fish_year",
             "fish_month",
             "fish_dayofyear",
@@ -145,13 +145,23 @@ def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) ->
             "nearest_pixel_distance_km",
             "nearest_pixel_lat",
             "nearest_pixel_lon",
-            "window_rows",
-            "window_cols",
+            "window_rows_1x1",
+            "window_cols_1x1",
+            "valid_fraction_1x1",
+            "window_rows_3x3",
+            "window_cols_3x3",
+            "valid_fraction_3x3",
+            "window_rows_5x5",
+            "window_cols_5x5",
             "valid_fraction_5x5",
             "product_dayofyear",
         }:
             cols.append(col)
     return cols
+
+
+def reflectance_mean_feature(col: str) -> bool:
+    return col.endswith("_mean_1x1") or col.endswith("_mean_3x3") or col.endswith("_mean_5x5")
 
 
 def split_by_year(

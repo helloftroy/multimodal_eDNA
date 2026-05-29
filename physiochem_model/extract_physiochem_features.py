@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract OLCI 5x5 features for SFER physiochem samples."""
+"""Extract OLCI 1x1, 3x3, and 5x5 features for SFER physiochem samples."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ MANIFEST_CSV = DATA_DIR / "physiochem_olci_manifest.csv"
 PRODUCTS_DIR = Path(__file__).resolve().parent / "products"
 OUT_CSV = DATA_DIR / "physiochem_training_table.csv"
 WINDOW_SIZE = 5
+WINDOW_SIZES = (1, 3, 5)
 TARGET_COLUMNS = [
     "temp",
     "sal",
@@ -97,7 +98,7 @@ def process_product(product_name: str, rows: list[dict[str, str]], args: argpars
         )
         if rr is None or cc is None:
             continue
-        out_rows.append(summarize_window(row, bands, valid_mask, lat, lon, rr, cc, distance_km, args.window_size))
+        out_rows.append(summarize_windows(row, bands, valid_mask, lat, lon, rr, cc, distance_km, args.window_size))
 
     if not args.keep_products:
         cleanup_product(zip_path, sen3_dir)
@@ -140,14 +141,7 @@ def nearest_pixel(lat, lon, target_lat, target_lon, search_degrees):
     return rr, cc, haversine_km(target_lat, target_lon, float(lat[rr, cc]), float(lon[rr, cc]))
 
 
-def summarize_window(row, bands, valid_mask, lat, lon, rr, cc, distance_km, window_size):
-    half = window_size // 2
-    r0 = max(0, rr - half)
-    r1 = min(lat.shape[0], rr + half + 1)
-    c0 = max(0, cc - half)
-    c1 = min(lat.shape[1], cc + half + 1)
-    valid = valid_mask[r0:r1, c0:c1]
-
+def summarize_windows(row, bands, valid_mask, lat, lon, rr, cc, distance_km, window_size):
     sample_time = parse_utc(row["sample_time"])
     product_time = parse_utc(row["product_start_utc"])
     feature = {
@@ -168,19 +162,40 @@ def summarize_window(row, bands, valid_mask, lat, lon, rr, cc, distance_km, wind
         "nearest_pixel_distance_km": f"{distance_km:.4f}",
         "nearest_pixel_lat": f"{float(lat[rr, cc]):.6f}",
         "nearest_pixel_lon": f"{float(lon[rr, cc]):.6f}",
-        "window_rows": str(r1 - r0),
-        "window_cols": str(c1 - c0),
-        "valid_fraction_5x5": f"{float(valid.mean()):.4f}",
         "product_dayofyear": str(product_time.timetuple().tm_yday),
     }
-    for stem in OLCI_BAND_STEMS:
-        arr = bands[stem][r0:r1, c0:c1]
-        usable = arr[valid]
-        value = float(np.nanmean(usable)) if usable.size else float("nan")
-        feature[f"{band_short_name(stem)}_mean_5x5"] = "" if np.isnan(value) else f"{value:.8g}"
+    for size in selected_window_sizes(window_size):
+        label = window_label(size)
+        r0, r1, c0, c1 = window_bounds(lat.shape, rr, cc, size)
+        valid = valid_mask[r0:r1, c0:c1]
+        feature[f"window_rows_{label}"] = str(r1 - r0)
+        feature[f"window_cols_{label}"] = str(c1 - c0)
+        feature[f"valid_fraction_{label}"] = f"{float(valid.mean()):.4f}"
+        for stem in OLCI_BAND_STEMS:
+            arr = bands[stem][r0:r1, c0:c1]
+            usable = arr[valid]
+            value = float(np.nanmean(usable)) if usable.size else float("nan")
+            feature[f"{band_short_name(stem)}_mean_{label}"] = "" if np.isnan(value) else f"{value:.8g}"
     for target in TARGET_COLUMNS:
         feature[target] = row[target]
     return feature
+
+
+def selected_window_sizes(max_window_size: int) -> tuple[int, ...]:
+    return tuple(size for size in WINDOW_SIZES if size <= max_window_size)
+
+
+def window_label(size: int) -> str:
+    return f"{size}x{size}"
+
+
+def window_bounds(shape: tuple[int, int], rr: int, cc: int, size: int) -> tuple[int, int, int, int]:
+    half = size // 2
+    r0 = max(0, rr - half)
+    r1 = min(shape[0], rr + half + 1)
+    c0 = max(0, cc - half)
+    c1 = min(shape[1], cc + half + 1)
+    return r0, r1, c0, c1
 
 
 def unzip_if_needed(zip_path: Path) -> Path | None:
@@ -225,11 +240,13 @@ def write_features(rows: list[dict[str, str]], path: Path) -> None:
         "nearest_pixel_distance_km",
         "nearest_pixel_lat",
         "nearest_pixel_lon",
-        "window_rows",
-        "window_cols",
-        "valid_fraction_5x5",
         "product_dayofyear",
-    ] + [f"{band_short_name(stem)}_mean_5x5" for stem in OLCI_BAND_STEMS] + TARGET_COLUMNS
+    ]
+    for size in WINDOW_SIZES:
+        label = window_label(size)
+        fieldnames.extend([f"window_rows_{label}", f"window_cols_{label}", f"valid_fraction_{label}"])
+        fieldnames.extend(f"{band_short_name(stem)}_mean_{label}" for stem in OLCI_BAND_STEMS)
+    fieldnames.extend(TARGET_COLUMNS)
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
