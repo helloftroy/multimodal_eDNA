@@ -105,7 +105,7 @@ def main() -> None:
             append_failed(args.failed_csv, product_name, len(product_rows), f"extract_failed: {exc}")
             continue
         append_features(feature_rows, args.out_csv, wrote_header)
-        wrote_header = True
+        wrote_header = wrote_header or bool(feature_rows)
         append_completed(args.log_csv, product_name, len(product_rows), len(feature_rows))
         print(f"  appended {len(feature_rows):,}/{len(product_rows):,} rows")
 
