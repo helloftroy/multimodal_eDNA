@@ -39,6 +39,12 @@ TARGET_COLUMNS = [
     "chl",
     "pheo",
 ]
+EXTRA_MANIFEST_COLUMNS = [
+    "rescue_reason",
+    "rescue_rank",
+    "original_product_name",
+    "original_product_start_utc",
+]
 OLCI_BAND_STEMS = [
     "Oa01_reflectance",
     "Oa02_reflectance",
@@ -164,6 +170,9 @@ def summarize_windows(row, bands, valid_mask, lat, lon, rr, cc, distance_km, win
         "nearest_pixel_lon": f"{float(lon[rr, cc]):.6f}",
         "product_dayofyear": str(product_time.timetuple().tm_yday),
     }
+    for col in EXTRA_MANIFEST_COLUMNS:
+        if col in row:
+            feature[col] = row[col]
     for size in selected_window_sizes(window_size):
         label = window_label(size)
         r0, r1, c0, c1 = window_bounds(lat.shape, rr, cc, size)
@@ -241,7 +250,7 @@ def write_features(rows: list[dict[str, str]], path: Path) -> None:
         "nearest_pixel_lat",
         "nearest_pixel_lon",
         "product_dayofyear",
-    ]
+    ] + EXTRA_MANIFEST_COLUMNS
     for size in WINDOW_SIZES:
         label = window_label(size)
         fieldnames.extend([f"window_rows_{label}", f"window_cols_{label}", f"valid_fraction_{label}"])
