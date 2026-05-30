@@ -67,14 +67,16 @@ def main() -> None:
     print(f"Feature columns: {len(feature_cols):,}")
     print(f"Categorical features: {cat_features}")
     print(f"Targets: {target_cols}")
+    print(f"Drop exact-zero target values: {args.drop_zero_targets}")
+    print(f"Target transform: {args.target_transform}")
     print(f"Run dir: {run_dir}")
 
     all_metrics = {}
     summary_rows = []
     for target in target_cols:
-        target_train = rows_with_target(train_rows, target)
-        target_val = rows_with_target(val_rows, target)
-        target_test = rows_with_target(test_rows, target)
+        target_train = rows_with_target(train_rows, target, args.drop_zero_targets)
+        target_val = rows_with_target(val_rows, target, args.drop_zero_targets)
+        target_test = rows_with_target(test_rows, target, args.drop_zero_targets)
         if len(target_train) < args.min_train_rows or len(target_val) < args.min_eval_rows:
             print(
                 f"\n=== Skipping {target}: "
@@ -145,8 +147,16 @@ def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float, valid_col
     return kept
 
 
-def rows_with_target(rows: list[dict[str, str]], target: str) -> list[dict[str, str]]:
-    return [row for row in rows if is_number(row.get(target, ""))]
+def rows_with_target(rows: list[dict[str, str]], target: str, drop_zero_targets: bool) -> list[dict[str, str]]:
+    kept = []
+    for row in rows:
+        value = row.get(target, "")
+        if not is_number(value):
+            continue
+        if drop_zero_targets and float(value) == 0.0:
+            continue
+        kept.append(row)
+    return kept
 
 
 def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str], feature_mode: str) -> list[str]:
@@ -250,9 +260,12 @@ def train_one_target(
     args: argparse.Namespace,
     run_dir: Path,
 ):
-    train_pool = make_pool(cb, train_rows, feature_cols, target, cat_features)
-    val_pool = make_pool(cb, val_rows, feature_cols, target, cat_features)
-    test_pool = make_pool(cb, test_rows, feature_cols, target, cat_features) if test_rows else None
+    target_transform = fit_target_transform(train_rows, target, args.target_transform)
+    save_target_transform(target_transform, run_dir / f"{target}_target_transform.json")
+
+    train_pool = make_pool(cb, train_rows, feature_cols, target, cat_features, target_transform)
+    val_pool = make_pool(cb, val_rows, feature_cols, target, cat_features, target_transform)
+    test_pool = make_pool(cb, test_rows, feature_cols, target, cat_features, target_transform) if test_rows else None
 
     model = cb.CatBoostRegressor(
         iterations=args.iterations,
@@ -272,19 +285,27 @@ def train_one_target(
     metrics = {
         "best_iteration": model.get_best_iteration(),
         "best_score": model.get_best_score(),
-        "validation": evaluate_model(model, val_pool),
+        "target_transform": target_transform,
+        "validation": evaluate_model(model, val_pool, target_transform),
     }
     if test_pool is not None:
-        metrics["test"] = evaluate_model(model, test_pool)
+        metrics["test"] = evaluate_model(model, test_pool, target_transform)
 
     save_feature_importance(model, feature_cols, run_dir / f"{target}_feature_importance.csv")
     print(json.dumps(metrics, indent=2))
     return model, metrics
 
 
-def make_pool(cb, rows: list[dict[str, str]], feature_cols: list[str], target: str, cat_features: list[str]):
+def make_pool(
+    cb,
+    rows: list[dict[str, str]],
+    feature_cols: list[str],
+    target: str,
+    cat_features: list[str],
+    target_transform: dict[str, float | str],
+):
     X = [[parse_feature(row.get(col, ""), col) for col in feature_cols] for row in rows]
-    y = [float(row[target]) for row in rows]
+    y = [transform_target(float(row[target]), target_transform) for row in rows]
     cat_indices = [feature_cols.index(col) for col in cat_features]
     return cb.Pool(X, label=y, feature_names=feature_cols, cat_features=cat_indices)
 
@@ -297,11 +318,41 @@ def parse_feature(value: str, col: str):
     return float(value)
 
 
-def evaluate_model(model, pool) -> dict[str, float]:
+def fit_target_transform(rows: list[dict[str, str]], target: str, mode: str) -> dict[str, float | str]:
+    if mode == "none":
+        return {"mode": "none", "mean": 0.0, "std": 1.0}
+
+    values = [float(row[target]) for row in rows]
+    mean = sum(values) / len(values)
+    variance = sum((value - mean) ** 2 for value in values) / len(values)
+    std = math.sqrt(variance)
+    if not math.isfinite(std) or std == 0.0:
+        std = 1.0
+    return {"mode": "zscore", "mean": mean, "std": std}
+
+
+def transform_target(value: float, target_transform: dict[str, float | str]) -> float:
+    if target_transform["mode"] == "none":
+        return value
+    return (value - float(target_transform["mean"])) / float(target_transform["std"])
+
+
+def inverse_transform_target(value: float, target_transform: dict[str, float | str]) -> float:
+    if target_transform["mode"] == "none":
+        return value
+    return value * float(target_transform["std"]) + float(target_transform["mean"])
+
+
+def save_target_transform(target_transform: dict[str, float | str], path: Path) -> None:
+    with path.open("w") as f:
+        json.dump(target_transform, f, indent=2)
+
+
+def evaluate_model(model, pool, target_transform: dict[str, float | str]) -> dict[str, float]:
     if pool.num_row() == 0:
         return {}
-    labels = pool.get_label()
-    preds = model.predict(pool)
+    labels = [inverse_transform_target(float(value), target_transform) for value in pool.get_label()]
+    preds = [inverse_transform_target(float(value), target_transform) for value in model.predict(pool)]
     return regression_metrics(labels, preds)
 
 
@@ -404,6 +455,18 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--valid-column", default="valid_fraction_5x5")
     parser.add_argument("--min-valid-fraction", type=float, default=0.5)
+    parser.add_argument(
+        "--target-transform",
+        choices=["zscore", "none"],
+        default="zscore",
+        help="Normalize target labels during training. Metrics are reported after inverse-transforming predictions.",
+    )
+    parser.add_argument(
+        "--keep-zero-targets",
+        action="store_false",
+        dest="drop_zero_targets",
+        help="Keep exact-zero target values instead of treating them as missing.",
+    )
     parser.add_argument("--min-train-rows", type=int, default=100)
     parser.add_argument("--min-eval-rows", type=int, default=20)
     parser.add_argument("--val-year", type=int, default=2022)
@@ -415,6 +478,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose-every", type=int, default=50)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--limit-rows", type=int)
+    parser.set_defaults(drop_zero_targets=True)
     return parser.parse_args()
 
 

@@ -55,7 +55,10 @@ cd physiochem_model
 
 This uses `data/physiochem_training_table_valid05.csv`, keeps rows with
 `valid_fraction_5x5 >= 0.5`, uses only 5x5 OLCI reflectance/quality features,
-validates on 2024, and tests on 2025.
+validates on 2024, and tests on 2025. By default, exact-zero target values are
+treated as missing for each target, and each target is z-scored using the
+training split only. Reported metrics are inverse-transformed back to the
+original target units.
 
 To compare spatial scales:
 
