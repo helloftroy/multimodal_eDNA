@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
 
 "$PYTHON_BIN" train_catboost_physiochem.py \
   --input-csv data/physiochem_training_table_valid05.csv \
