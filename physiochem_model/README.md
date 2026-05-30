@@ -67,3 +67,27 @@ To compare spatial scales:
 ./run_catboost_3x3_test.sh
 ./run_catboost_5x5_test.sh
 ```
+
+## Satellite + eDNA Table
+
+To test whether eDNA helps predict physiochemical targets, first join the
+matched eDNA keyfield table to the satellite physiochem table:
+
+```bash
+python physiochem_model/make_satellite_edna_physiochem_table.py
+```
+
+By default this writes
+`physiochem_model/data/physiochem_satellite_edna_training_table.csv.gz`, keeps
+physiochem rows with at least one matching eDNA assay, and includes the top
+1,000 16S and top 1,000 18S ASVs by prevalence among matched rows.
+
+Then run:
+
+```bash
+cd physiochem_model
+./run_catboost_satellite_edna_5x5_test.sh
+```
+
+This runner validates on 2023 and tests on 2024 because the currently matched
+satellite + eDNA table does not include 2025 rows.

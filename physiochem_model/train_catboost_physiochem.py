@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import json
 import math
 from datetime import datetime
@@ -131,7 +132,8 @@ def import_catboost():
 
 
 def read_rows(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="") as f:
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", newline="") as f:
         return list(csv.DictReader(f))
 
 
@@ -174,11 +176,14 @@ def include_feature(col: str, feature_mode: str) -> bool:
     satellite_1x1 = col.endswith("_mean_1x1") or col == "valid_fraction_1x1"
     satellite_3x3 = col.endswith("_mean_3x3") or col == "valid_fraction_3x3"
     satellite_5x5 = col.endswith("_mean_5x5") or col == "valid_fraction_5x5"
+    edna = edna_feature(col)
     satellite_all = reflectance_mean_feature(col) or col in {
         "valid_fraction_1x1",
         "valid_fraction_3x3",
         "valid_fraction_5x5",
     }
+    if feature_mode == "edna_only":
+        return edna
     if feature_mode == "satellite_1x1":
         return satellite_1x1
     if feature_mode == "satellite_3x3":
@@ -187,10 +192,18 @@ def include_feature(col: str, feature_mode: str) -> bool:
         return satellite_5x5
     if feature_mode == "satellite_all":
         return satellite_all
+    if feature_mode == "satellite_edna_5x5":
+        return satellite_5x5 or edna
+    if feature_mode == "satellite_edna_all":
+        return satellite_all or edna
     if feature_mode == "context_5x5":
         return satellite_5x5 or col in context_feature_columns("5x5")
     if feature_mode == "context_all":
         return satellite_all or col in context_feature_columns("all")
+    if feature_mode == "context_edna_5x5":
+        return satellite_5x5 or edna or col in context_feature_columns("5x5")
+    if feature_mode == "context_edna_all":
+        return satellite_all or edna or col in context_feature_columns("all")
     raise ValueError(feature_mode)
 
 
@@ -228,6 +241,10 @@ def context_feature_columns(mode: str) -> set[str]:
 
 def reflectance_mean_feature(col: str) -> bool:
     return col.endswith("_mean_1x1") or col.endswith("_mean_3x3") or col.endswith("_mean_5x5")
+
+
+def edna_feature(col: str) -> bool:
+    return col.startswith("16s_asv_") or col.startswith("18s_asv_")
 
 
 def split_by_year(
@@ -449,7 +466,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--targets", nargs="+", choices=TARGET_COLUMNS)
     parser.add_argument(
         "--feature-mode",
-        choices=["satellite_1x1", "satellite_3x3", "satellite_5x5", "satellite_all", "context_5x5", "context_all"],
+        choices=[
+            "edna_only",
+            "satellite_1x1",
+            "satellite_3x3",
+            "satellite_5x5",
+            "satellite_all",
+            "satellite_edna_5x5",
+            "satellite_edna_all",
+            "context_5x5",
+            "context_all",
+            "context_edna_5x5",
+            "context_edna_all",
+        ],
         default="satellite_5x5",
         help="Which feature groups to train on.",
     )
