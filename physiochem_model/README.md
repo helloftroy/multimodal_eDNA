@@ -56,3 +56,11 @@ cd physiochem_model
 This uses `data/physiochem_training_table_valid05.csv`, keeps rows with
 `valid_fraction_5x5 >= 0.5`, uses only 5x5 OLCI reflectance/quality features,
 validates on 2024, and tests on 2025.
+
+To compare spatial scales:
+
+```bash
+./run_catboost_1x1_test.sh
+./run_catboost_3x3_test.sh
+./run_catboost_5x5_test.sh
+```

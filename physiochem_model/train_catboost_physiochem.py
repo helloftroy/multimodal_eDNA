@@ -161,12 +161,18 @@ def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str], fe
 
 
 def include_feature(col: str, feature_mode: str) -> bool:
+    satellite_1x1 = col.endswith("_mean_1x1") or col == "valid_fraction_1x1"
+    satellite_3x3 = col.endswith("_mean_3x3") or col == "valid_fraction_3x3"
     satellite_5x5 = col.endswith("_mean_5x5") or col == "valid_fraction_5x5"
     satellite_all = reflectance_mean_feature(col) or col in {
         "valid_fraction_1x1",
         "valid_fraction_3x3",
         "valid_fraction_5x5",
     }
+    if feature_mode == "satellite_1x1":
+        return satellite_1x1
+    if feature_mode == "satellite_3x3":
+        return satellite_3x3
     if feature_mode == "satellite_5x5":
         return satellite_5x5
     if feature_mode == "satellite_all":
@@ -392,7 +398,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--targets", nargs="+", choices=TARGET_COLUMNS)
     parser.add_argument(
         "--feature-mode",
-        choices=["satellite_5x5", "satellite_all", "context_5x5", "context_all"],
+        choices=["satellite_1x1", "satellite_3x3", "satellite_5x5", "satellite_all", "context_5x5", "context_all"],
         default="satellite_5x5",
         help="Which feature groups to train on.",
     )
