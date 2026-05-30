@@ -46,14 +46,14 @@ def main() -> None:
     if not rows:
         raise SystemExit(f"No rows found in {args.input_csv}")
 
-    rows = filter_rows(rows, args.min_valid_fraction)
+    rows = filter_rows(rows, args.min_valid_fraction, args.valid_column)
     if args.limit_rows:
         rows = rows[: args.limit_rows]
     if not rows:
         raise SystemExit("No rows left after filtering.")
 
     target_cols = args.targets or TARGET_COLUMNS
-    feature_cols = infer_feature_columns(rows, target_cols)
+    feature_cols = infer_feature_columns(rows, target_cols, args.feature_mode)
     cat_features = [col for col in CAT_FEATURES if col in feature_cols]
     train_rows, val_rows, test_rows = split_by_year(rows, args.val_year, args.test_year)
 
@@ -61,6 +61,8 @@ def main() -> None:
     save_feature_list(run_dir / "feature_columns.txt", feature_cols, cat_features)
 
     print(f"Rows after feature-quality filtering: {len(rows):,}")
+    print(f"Feature mode: {args.feature_mode}")
+    print(f"Quality filter: {args.valid_column} >= {args.min_valid_fraction:g}")
     print(f"Train/val/test rows before target-specific missingness: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
     print(f"Feature columns: {len(feature_cols):,}")
     print(f"Categorical features: {cat_features}")
@@ -118,11 +120,11 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float) -> list[dict[str, str]]:
+def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float, valid_column: str) -> list[dict[str, str]]:
     kept = []
     for row in rows:
         try:
-            valid_fraction = float(row.get("valid_fraction_5x5", "0") or 0)
+            valid_fraction = float(row.get(valid_column, "0") or 0)
         except ValueError:
             valid_fraction = 0.0
         if valid_fraction >= min_valid_fraction:
@@ -134,38 +136,64 @@ def rows_with_target(rows: list[dict[str, str]], target: str) -> list[dict[str, 
     return [row for row in rows if is_number(row.get(target, ""))]
 
 
-def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) -> list[str]:
+def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str], feature_mode: str) -> list[str]:
     target_set = set(target_cols) | set(TARGET_COLUMNS)
     cols = []
     for col in rows[0]:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if reflectance_mean_feature(col) or col in {
-            "sample_year",
-            "sample_month",
-            "sample_dayofyear",
-            "lat",
-            "lon",
-            "depth",
-            "depth_class",
-            "cruise_id",
-            "product_time_gap_days",
-            "product_before_sample",
-            "nearest_pixel_distance_km",
-            "nearest_pixel_lat",
-            "nearest_pixel_lon",
+        if include_feature(col, feature_mode):
+            cols.append(col)
+    return cols
+
+
+def include_feature(col: str, feature_mode: str) -> bool:
+    satellite_5x5 = col.endswith("_mean_5x5") or col == "valid_fraction_5x5"
+    satellite_all = reflectance_mean_feature(col) or col in {
+        "valid_fraction_1x1",
+        "valid_fraction_3x3",
+        "valid_fraction_5x5",
+    }
+    if feature_mode == "satellite_5x5":
+        return satellite_5x5
+    if feature_mode == "satellite_all":
+        return satellite_all
+    if feature_mode == "context_5x5":
+        return satellite_5x5 or col in context_feature_columns("5x5")
+    if feature_mode == "context_all":
+        return satellite_all or col in context_feature_columns("all")
+    raise ValueError(feature_mode)
+
+
+def context_feature_columns(mode: str) -> set[str]:
+    cols = {
+        "sample_year",
+        "sample_month",
+        "sample_dayofyear",
+        "lat",
+        "lon",
+        "depth",
+        "depth_class",
+        "cruise_id",
+        "product_time_gap_days",
+        "product_before_sample",
+        "nearest_pixel_distance_km",
+        "nearest_pixel_lat",
+        "nearest_pixel_lon",
+        "product_dayofyear",
+        "window_rows_5x5",
+        "window_cols_5x5",
+        "valid_fraction_5x5",
+    }
+    if mode == "all":
+        cols |= {
             "window_rows_1x1",
             "window_cols_1x1",
             "valid_fraction_1x1",
             "window_rows_3x3",
             "window_cols_3x3",
             "valid_fraction_3x3",
-            "window_rows_5x5",
-            "window_cols_5x5",
-            "valid_fraction_5x5",
-            "product_dayofyear",
-        }:
-            cols.append(col)
+        }
     return cols
 
 
@@ -306,7 +334,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input-csv", type=Path, default=INPUT_CSV)
     parser.add_argument("--out-dir", type=Path, default=RUNS_DIR)
     parser.add_argument("--targets", nargs="+", choices=TARGET_COLUMNS)
-    parser.add_argument("--min-valid-fraction", type=float, default=0.8)
+    parser.add_argument(
+        "--feature-mode",
+        choices=["satellite_5x5", "satellite_all", "context_5x5", "context_all"],
+        default="satellite_5x5",
+        help="Which feature groups to train on.",
+    )
+    parser.add_argument("--valid-column", default="valid_fraction_5x5")
+    parser.add_argument("--min-valid-fraction", type=float, default=0.5)
     parser.add_argument("--min-train-rows", type=int, default=100)
     parser.add_argument("--min-eval-rows", type=int, default=20)
     parser.add_argument("--val-year", type=int, default=2022)

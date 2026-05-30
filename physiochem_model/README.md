@@ -45,3 +45,14 @@ Train CatBoost regressors after the feature table exists:
 ```bash
 python physiochem_model/train_catboost_physiochem.py
 ```
+
+For a first 5x5 OLCI-only test run:
+
+```bash
+cd physiochem_model
+./run_catboost_5x5_test.sh
+```
+
+This uses `data/physiochem_training_table_valid05.csv`, keeps rows with
+`valid_fraction_5x5 >= 0.5`, uses only 5x5 OLCI reflectance/quality features,
+validates on 2024, and tests on 2025.

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+
+"$PYTHON_BIN" train_catboost_physiochem.py \
+  --input-csv data/physiochem_training_table_valid05.csv \
+  --feature-mode satellite_5x5 \
+  --valid-column valid_fraction_5x5 \
+  --min-valid-fraction 0.5 \
+  --val-year 2024 \
+  --test-year 2025 \
+  --iterations "${ITERATIONS:-300}" \
+  --learning-rate "${LEARNING_RATE:-0.05}" \
+  --depth "${DEPTH:-6}" \
+  --early-stopping-rounds "${EARLY_STOPPING_ROUNDS:-40}" \
+  --verbose-every "${VERBOSE_EVERY:-25}" \
+  "$@"
