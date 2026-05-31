@@ -73,6 +73,17 @@ To compare spatial scales:
 ./run_catboost_5x5_test.sh
 ```
 
+To repeat the 5x5 baseline with all depth classes instead of Surface only:
+
+```bash
+python physiochem_model/make_combined_physiochem_training_table.py \
+  --depth-class all \
+  --output-csv physiochem_model/data/physiochem_combined_all_depths_training_table.csv
+
+cd physiochem_model
+./run_catboost_5x5_all_depths_test.sh
+```
+
 ## Satellite + eDNA Table
 
 To test whether eDNA helps predict physiochemical targets, first join the
