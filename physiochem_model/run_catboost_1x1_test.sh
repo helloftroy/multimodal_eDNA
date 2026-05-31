@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
 "$PYTHON_BIN" train_catboost_physiochem.py \
-  --input-csv data/physiochem_training_table_valid05.csv \
+  --input-csv data/physiochem_combined_surface_training_table.csv \
   --feature-mode satellite_1x1 \
   --valid-column valid_fraction_1x1 \
   --min-valid-fraction 0.5 \

@@ -43,6 +43,7 @@ python physiochem_model/run_physiochem_feature_pipeline.py --retry-failed
 Train CatBoost regressors after the feature table exists:
 
 ```bash
+python physiochem_model/make_combined_physiochem_training_table.py
 python physiochem_model/train_catboost_physiochem.py
 ```
 
@@ -53,12 +54,16 @@ cd physiochem_model
 ./run_catboost_5x5_test.sh
 ```
 
-This uses `data/physiochem_training_table_valid05.csv`, keeps rows with
+This uses `data/physiochem_combined_surface_training_table.csv`, keeps rows with
 `valid_fraction_5x5 >= 0.5`, uses only 5x5 OLCI reflectance/quality features,
 validates on 2024, and tests on 2025. By default, exact-zero target values are
 treated as missing for each target, and each target is z-scored using the
 training split only. Reported metrics are inverse-transformed back to the
 original target units.
+
+The combined table builder reads the first-pass feature table plus the rescued
+feature table, keeps the best satellite row per `sample_id`, and defaults to
+Surface samples only.
 
 To compare spatial scales:
 
