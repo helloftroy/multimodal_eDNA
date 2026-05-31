@@ -24,7 +24,7 @@ DEFAULT_PHYSIOCHEM_TABLES = [
     DATA_DIR / "physiochem_rescue_training_table.csv",
 ]
 DEFAULT_EDNA_DIR = PROJECT_DIR / "eDNA" / "processed"
-DEFAULT_OUTPUT = DATA_DIR / "physiochem_satellite_edna_training_table.csv.gz"
+DEFAULT_OUTPUT = DATA_DIR / "physiochem_satellite_edna_surface_training_table.csv.gz"
 
 ASSAYS = ("16S", "18S")
 
@@ -38,6 +38,12 @@ def main() -> None:
         raise SystemExit("No rows found in physiochem input CSVs.")
     physiochem_rows_read = len(physiochem_rows)
     physiochem_rows = choose_best_row_per_sample(physiochem_rows)
+    best_rows_before_depth_filter = len(physiochem_rows)
+    if args.depth_class != "all":
+        physiochem_rows = [
+            row for row in physiochem_rows
+            if row.get("depth_class", "").lower() == args.depth_class.lower()
+        ]
 
     wanted_keyfields = {row["sample_id"] for row in physiochem_rows if row.get("sample_id")}
     assay_tables: dict[str, AssayTable] = {}
@@ -91,7 +97,9 @@ def main() -> None:
     print()
     print(f"Wrote: {args.output_csv}")
     print(f"Physiochem satellite rows read: {physiochem_rows_read:,}")
-    print(f"Best physiochem satellite rows retained: {len(physiochem_rows):,}")
+    print(f"Best physiochem satellite rows retained: {best_rows_before_depth_filter:,}")
+    print(f"Depth filter: {args.depth_class}")
+    print(f"Rows after depth filter: {len(physiochem_rows):,}")
     print(f"Rows with required eDNA match: {len(output_rows):,}")
     print(f"Columns written: {len(fieldnames):,}")
 
@@ -275,6 +283,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--edna-dir", type=Path, default=DEFAULT_EDNA_DIR)
     parser.add_argument("--output-csv", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--assays", nargs="+", choices=ASSAYS, default=list(ASSAYS))
+    parser.add_argument(
+        "--depth-class",
+        choices=["Surface", "Bottom", "Mid", "all"],
+        default="Surface",
+        help="Keep only this physiochem depth class before joining eDNA. Use 'all' to retain every depth.",
+    )
     parser.add_argument(
         "--max-asvs-per-assay",
         type=int,

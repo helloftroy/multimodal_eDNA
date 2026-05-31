@@ -78,12 +78,13 @@ python physiochem_model/make_satellite_edna_physiochem_table.py
 ```
 
 By default this writes
-`physiochem_model/data/physiochem_satellite_edna_training_table.csv.gz`, keeps
-physiochem rows with at least one matching eDNA assay, and includes the top
-1,000 16S and top 1,000 18S ASVs by prevalence among matched rows. The builder
-reads both the original satellite feature table and the rescued feature table,
-then keeps the best row per `sample_id` by highest 5x5 valid fraction and
-closest product time.
+`physiochem_model/data/physiochem_satellite_edna_surface_training_table.csv.gz`,
+keeps surface physiochem rows with at least one matching eDNA assay, and
+includes the top 1,000 16S and top 1,000 18S ASVs by prevalence among matched
+rows. The builder reads both the original satellite feature table and the
+rescued feature table, then keeps the best row per `sample_id` by highest 5x5
+valid fraction and closest product time. Use `--depth-class all` to build an
+all-depth table.
 
 Then run:
 
