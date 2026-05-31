@@ -58,12 +58,13 @@ def main() -> None:
         rows = rows[: args.limit_rows]
 
     grouped = group_by_product(rows)
-    product_items = list(grouped.items())
+    product_items = sorted_product_items_for_rescue(grouped)
     if args.limit_products:
         product_items = product_items[: args.limit_products]
 
     completed = load_completed(args.log_csv)
     failed = load_completed(args.failed_csv)
+    rescued_events = load_rescued_events(args.out_csv, args.rescue_valid_column, args.rescue_min_valid_fraction)
     token = None
     wrote_header = args.out_csv.exists() and args.out_csv.stat().st_size > 0
 
@@ -71,6 +72,11 @@ def main() -> None:
     print(f"Unique products considered: {len(product_items):,}")
     print(f"Already completed products: {len(completed):,}")
     print(f"Previously failed products: {len(failed):,}")
+    if args.skip_rescued_events:
+        print(
+            f"Already rescued events in output: {len(rescued_events):,} "
+            f"({args.rescue_valid_column} >= {args.rescue_min_valid_fraction:g})"
+        )
     print(f"Output table: {args.out_csv}")
 
     for i, (product_name, product_rows) in enumerate(product_items, start=1):
@@ -80,6 +86,15 @@ def main() -> None:
         if product_name in failed and not args.retry_failed:
             print(f"[{i}/{len(product_items)}] previously failed, skipping: {product_name}")
             continue
+
+        if args.skip_rescued_events:
+            before = len(product_rows)
+            product_rows = [row for row in product_rows if row["fish_event_id"] not in rescued_events]
+            if not product_rows:
+                print(f"[{i}/{len(product_items)}] all {before:,} rows already rescued, skipping: {product_name}")
+                continue
+            if len(product_rows) != before:
+                print(f"[{i}/{len(product_items)}] {before - len(product_rows):,}/{before:,} rows already rescued")
 
         zip_path = product_path(product_name, args.products_dir)
         if not zip_path.exists():
@@ -106,10 +121,39 @@ def main() -> None:
             continue
         append_features(feature_rows, args.out_csv, wrote_header)
         wrote_header = wrote_header or bool(feature_rows)
+        if args.skip_rescued_events:
+            newly_rescued = rescued_event_ids(
+                feature_rows,
+                args.rescue_valid_column,
+                args.rescue_min_valid_fraction,
+            ) - rescued_events
+            rescued_events.update(newly_rescued)
+            if newly_rescued:
+                print(f"  newly rescued events: {len(newly_rescued):,}")
         append_completed(args.log_csv, product_name, len(product_rows), len(feature_rows))
         print(f"  appended {len(feature_rows):,}/{len(product_rows):,} rows")
 
     print(f"Done. Combined table: {args.out_csv}")
+
+
+def sorted_product_items_for_rescue(
+    grouped: dict[str, list[dict[str, str]]],
+) -> list[tuple[str, list[dict[str, str]]]]:
+    product_items = list(grouped.items())
+    if not any("rescue_rank" in rows[0] for _, rows in product_items if rows):
+        return product_items
+
+    def key(item: tuple[str, list[dict[str, str]]]) -> tuple[int, str]:
+        product_name, rows = item
+        ranks = []
+        for row in rows:
+            try:
+                ranks.append(int(row.get("rescue_rank", "999999") or 999999))
+            except ValueError:
+                ranks.append(999999)
+        return (min(ranks) if ranks else 999999, product_name)
+
+    return sorted(product_items, key=key)
 
 
 def download_with_retries(
@@ -154,6 +198,29 @@ def load_completed(path: Path) -> set[str]:
         return set()
     with path.open(newline="") as f:
         return {row["product_name"] for row in csv.DictReader(f)}
+
+
+def load_rescued_events(path: Path, valid_column: str, min_valid_fraction: float) -> set[str]:
+    if not path.exists():
+        return set()
+    with path.open(newline="", errors="replace") as f:
+        return rescued_event_ids(list(csv.DictReader(f)), valid_column, min_valid_fraction)
+
+
+def rescued_event_ids(
+    rows: list[dict[str, str]],
+    valid_column: str,
+    min_valid_fraction: float,
+) -> set[str]:
+    rescued = set()
+    for row in rows:
+        try:
+            valid_fraction = float(row.get(valid_column, "0") or 0)
+        except ValueError:
+            valid_fraction = 0.0
+        if valid_fraction >= min_valid_fraction and row.get("fish_event_id"):
+            rescued.add(row["fish_event_id"])
+    return rescued
 
 
 def append_completed(path: Path, product_name: str, manifest_rows: int, feature_rows: int) -> None:
@@ -206,6 +273,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--download-retries", type=int, default=4)
     parser.add_argument("--retry-sleep", type=float, default=10.0)
     parser.add_argument("--retry-failed", action="store_true", help="Retry products listed in failed log.")
+    parser.add_argument(
+        "--skip-rescued-events",
+        action="store_true",
+        help="For rescue manifests, skip rows for events already rescued in the output CSV.",
+    )
+    parser.add_argument("--rescue-valid-column", default="valid_fraction_5x5")
+    parser.add_argument("--rescue-min-valid-fraction", type=float, default=0.5)
     return parser.parse_args()
 
 

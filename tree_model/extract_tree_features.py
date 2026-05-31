@@ -25,8 +25,6 @@ import numpy as np
 REPO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_DIR / "satellite"))
 
-from extract_tiles import load_geo, load_wqsf, ocean_pixel_mask  # noqa: E402
-
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 MANIFEST_CSV = DATA_DIR / "tree_fwc_fim_olci_manifest.csv"
@@ -62,6 +60,12 @@ TARGET_COLUMNS = [
     "blue_crab",
     "blue_crab_present",
     "blue_crab_log1p",
+]
+EXTRA_MANIFEST_COLUMNS = [
+    "rescue_reason",
+    "rescue_rank",
+    "original_product_name",
+    "original_product_start_utc",
 ]
 
 
@@ -101,6 +105,8 @@ def process_product(product_name: str, rows: list[dict[str, str]], args: argpars
         return []
 
     try:
+        from extract_tiles import load_geo, load_wqsf, ocean_pixel_mask
+
         lat, lon = load_geo(sen3_dir / "geo_coordinates.nc")
         valid_mask = ocean_pixel_mask(load_wqsf(sen3_dir / "wqsf.nc"))
         band_arrays = load_physical_bands(sen3_dir)
@@ -199,6 +205,9 @@ def summarize_windows(
         "nearest_pixel_lon": f"{float(lon[rr, cc]):.6f}",
         "product_dayofyear": str(product_time.timetuple().tm_yday),
     }
+    for col in EXTRA_MANIFEST_COLUMNS:
+        if col in row:
+            feature[col] = row[col]
     for size in selected_window_sizes(window_size):
         label = window_label(size)
         r0, r1, c0, c1 = window_bounds(lat.shape, rr, cc, size)
@@ -274,7 +283,7 @@ def write_features(rows: list[dict[str, str]], path: Path) -> None:
         "nearest_pixel_lat",
         "nearest_pixel_lon",
         "product_dayofyear",
-    ]
+    ] + EXTRA_MANIFEST_COLUMNS
     for size in WINDOW_SIZES:
         label = window_label(size)
         fieldnames.extend([f"window_rows_{label}", f"window_cols_{label}", f"valid_fraction_{label}"])

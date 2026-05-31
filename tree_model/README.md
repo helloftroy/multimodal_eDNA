@@ -42,3 +42,32 @@ Use `--retry-failed` to revisit products recorded in the failed-products log.
 
 The CatBoost trainer prints progress to the terminal and writes models,
 metrics, and feature importances under `tree_model/runs/`.
+
+## Rescue Run
+
+After the first feature table finishes, make a rescue manifest for events that
+were not extracted or had low 5x5 valid fraction:
+
+```bash
+python tree_model/make_tree_rescue_manifest.py
+```
+
+By default, this marks rows for rescue when `valid_fraction_5x5 < 0.5` or the
+fish event never appeared in `tree_training_table.csv`. It searches up to 14
+days around the fish event and keeps up to four alternate OLCI products.
+
+Run the rescue downloader/extractor separately:
+
+```bash
+tree_model/run_tree_rescue_feature_pipeline.sh
+```
+
+This writes separate rescue outputs:
+
+- `tree_model/data/tree_fwc_fim_rescue_olci_manifest.csv`
+- `tree_model/data/tree_rescue_training_table.csv`
+- `tree_model/data/tree_rescue_completed_products.csv`
+- `tree_model/data/tree_rescue_failed_products.csv`
+
+The rescue runner skips later candidate products for an event once that event
+has been rescued with `valid_fraction_5x5 >= 0.5`.
