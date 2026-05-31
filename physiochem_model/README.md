@@ -65,6 +65,14 @@ The combined table builder reads the first-pass feature table plus the rescued
 feature table, keeps the best satellite row per `sample_id`, and defaults to
 Surface samples only.
 
+By default, "best" means highest `valid_fraction_5x5`, then closest time. To
+prioritize time matching instead, use:
+
+```bash
+python physiochem_model/make_combined_physiochem_training_table.py \
+  --selection-strategy closest-valid
+```
+
 To compare spatial scales:
 
 ```bash
