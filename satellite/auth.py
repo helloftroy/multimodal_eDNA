@@ -4,6 +4,10 @@
 Credentials are read from environment variables:
     export CDSE_USERNAME="your-email@example.com"
     export CDSE_PASSWORD="your-password"
+
+If a managed Python/HPC environment cannot find local certificate authorities,
+install certifi first. As a last-resort workaround for CDSE downloads only:
+    export CDSE_SSL_NO_VERIFY=1
 """
 
 from __future__ import annotations
@@ -70,6 +74,8 @@ def get_access_token() -> str:
 
 
 def ssl_context() -> ssl.SSLContext:
+    if os.getenv("CDSE_SSL_NO_VERIFY") in {"1", "true", "TRUE", "yes", "YES"}:
+        return ssl._create_unverified_context()
     try:
         import certifi
         return ssl.create_default_context(cafile=certifi.where())

@@ -71,3 +71,18 @@ This writes separate rescue outputs:
 
 The rescue runner skips later candidate products for an event once that event
 has been rescued with `valid_fraction_5x5 >= 0.5`.
+
+If the downloader fails with `CERTIFICATE_VERIFY_FAILED`, first try installing
+certificates in the active Python environment:
+
+```bash
+python -m pip install certifi
+```
+
+If the environment still cannot find certificate authorities, use the CDSE-only
+fallback:
+
+```bash
+export CDSE_SSL_NO_VERIFY=1
+tree_model/run_tree_rescue_feature_pipeline.sh
+```
