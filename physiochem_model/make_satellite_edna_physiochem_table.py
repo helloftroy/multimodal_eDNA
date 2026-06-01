@@ -37,6 +37,12 @@ def main() -> None:
     if not physiochem_rows:
         raise SystemExit("No rows found in physiochem input CSVs.")
     physiochem_rows_read = len(physiochem_rows)
+    if args.max_product_gap_days is not None:
+        physiochem_rows = [
+            row for row in physiochem_rows
+            if abs(parse_float(row.get("product_time_gap_days", "999999"))) <= args.max_product_gap_days
+        ]
+    rows_after_gap_filter = len(physiochem_rows)
     physiochem_rows = choose_best_row_per_sample(physiochem_rows)
     best_rows_before_depth_filter = len(physiochem_rows)
     if args.depth_class != "all":
@@ -97,6 +103,8 @@ def main() -> None:
     print()
     print(f"Wrote: {args.output_csv}")
     print(f"Physiochem satellite rows read: {physiochem_rows_read:,}")
+    if args.max_product_gap_days is not None:
+        print(f"Rows within max product gap: {rows_after_gap_filter:,} (<= {args.max_product_gap_days:g} days)")
     print(f"Best physiochem satellite rows retained: {best_rows_before_depth_filter:,}")
     print(f"Depth filter: {args.depth_class}")
     print(f"Rows after depth filter: {len(physiochem_rows):,}")
@@ -283,6 +291,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--edna-dir", type=Path, default=DEFAULT_EDNA_DIR)
     parser.add_argument("--output-csv", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--assays", nargs="+", choices=ASSAYS, default=list(ASSAYS))
+    parser.add_argument(
+        "--max-product-gap-days",
+        type=float,
+        default=6.0,
+        help="Only consider product/sample matches within this many absolute days.",
+    )
     parser.add_argument(
         "--depth-class",
         choices=["Surface", "Bottom", "Mid", "all"],

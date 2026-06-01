@@ -10,8 +10,9 @@ PYTHON_BIN="${PYTHON_BIN:-python}"
   --feature-mode satellite_edna_5x5 \
   --valid-column valid_fraction_5x5 \
   --min-valid-fraction 0.5 \
-  --val-year 2023 \
-  --test-year 2024 \
-  --iterations 300 \
-  --early-stopping-rounds 30 \
-  --verbose-every 25
+  --iterations "${ITERATIONS:-300}" \
+  --learning-rate "${LEARNING_RATE:-0.05}" \
+  --depth "${DEPTH:-6}" \
+  --early-stopping-rounds "${EARLY_STOPPING_ROUNDS:-30}" \
+  --verbose-every "${VERBOSE_EVERY:-25}" \
+  "$@"

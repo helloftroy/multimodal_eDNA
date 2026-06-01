@@ -167,8 +167,8 @@ keeps surface physiochem rows with at least one matching eDNA assay, and
 includes the top 1,000 16S and top 1,000 18S ASVs by prevalence among matched
 rows. The builder reads both the original satellite feature table and the
 rescued feature table, then keeps the best row per `sample_id` by highest 5x5
-valid fraction and closest product time. Use `--depth-class all` to build an
-all-depth table.
+valid fraction and closest product time. It defaults to a maximum product/sample
+gap of six days. Use `--depth-class all` to build an all-depth table.
 
 Then run:
 
@@ -177,5 +177,15 @@ cd physiochem_model
 ./run_catboost_satellite_edna_5x5_test.sh
 ```
 
-This runner validates on 2023 and tests on 2024 because the currently matched
-satellite + eDNA table does not include 2025 rows.
+This runner uses the trainer's default grouped-random split by sample date.
+For the all-depth eDNA table:
+
+```bash
+python physiochem_model/make_satellite_edna_physiochem_table.py \
+  --depth-class all \
+  --max-product-gap-days 6 \
+  --output-csv physiochem_model/data/physiochem_satellite_edna_all_depths_training_table.csv.gz
+
+cd physiochem_model
+./run_catboost_satellite_edna_5x5_all_depths_test.sh
+```
