@@ -8,6 +8,7 @@ import csv
 import gzip
 import json
 import math
+import random
 from datetime import datetime
 from pathlib import Path
 
@@ -56,14 +57,28 @@ def main() -> None:
     target_cols = args.targets or TARGET_COLUMNS
     feature_cols = infer_feature_columns(rows, target_cols, args.feature_mode)
     cat_features = [col for col in CAT_FEATURES if col in feature_cols]
-    train_rows, val_rows, test_rows = split_by_year(rows, args.val_year, args.test_year)
+    train_rows, val_rows, test_rows, split_info = split_rows(rows, args)
 
     run_dir = make_run_dir(args.out_dir)
     save_feature_list(run_dir / "feature_columns.txt", feature_cols, cat_features)
+    save_split_info(split_info, run_dir / "split_info.json")
 
     print(f"Rows after feature-quality filtering: {len(rows):,}")
     print(f"Feature mode: {args.feature_mode}")
     print(f"Quality filter: {args.valid_column} >= {args.min_valid_fraction:g}")
+    print(f"Split mode: {split_info['mode']}")
+    if split_info["mode"] == "year":
+        print(f"Validation year: {split_info['val_year']}; test year: {split_info['test_year']}")
+    else:
+        print(
+            f"Grouped random split: group={split_info['group_by']}, "
+            f"val={split_info['val_fraction']:.3g}, test={split_info['test_fraction']:.3g}, "
+            f"seed={split_info['seed']}"
+        )
+        print(
+            f"Split groups train/val/test: "
+            f"{split_info['train_groups']:,}/{split_info['val_groups']:,}/{split_info['test_groups']:,}"
+        )
     print(f"Train/val/test rows before target-specific missingness: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
     print(f"Feature columns: {len(feature_cols):,}")
     print(f"Categorical features: {cat_features}")
@@ -247,6 +262,32 @@ def edna_feature(col: str) -> bool:
     return col.startswith("16s_asv_") or col.startswith("18s_asv_")
 
 
+def split_rows(
+    rows: list[dict[str, str]],
+    args: argparse.Namespace,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], dict[str, object]]:
+    if args.split_mode == "year":
+        train, val, test = split_by_year(rows, args.val_year, args.test_year)
+        split_info = {
+            "mode": "year",
+            "val_year": args.val_year,
+            "test_year": args.test_year,
+            "train_rows": len(train),
+            "val_rows": len(val),
+            "test_rows": len(test),
+        }
+        return train, val, test, split_info
+    if args.split_mode == "grouped-random":
+        return split_grouped_random(
+            rows,
+            args.split_group_by,
+            args.val_fraction,
+            args.test_fraction,
+            args.seed,
+        )
+    raise ValueError(args.split_mode)
+
+
 def split_by_year(
     rows: list[dict[str, str]],
     val_year: int,
@@ -264,6 +305,88 @@ def split_by_year(
         else:
             train.append(row)
     return train, val, test
+
+
+def split_grouped_random(
+    rows: list[dict[str, str]],
+    group_by: str,
+    val_fraction: float,
+    test_fraction: float,
+    seed: int,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, str]], dict[str, object]]:
+    if val_fraction <= 0 or test_fraction <= 0 or val_fraction + test_fraction >= 1:
+        raise SystemExit("--val-fraction and --test-fraction must be positive and sum to less than 1.")
+
+    groups: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        groups.setdefault(split_group_key(row, group_by), []).append(row)
+
+    group_items = list(groups.items())
+    random.Random(seed).shuffle(group_items)
+
+    total_rows = len(rows)
+    target_test_rows = total_rows * test_fraction
+    target_val_rows = total_rows * val_fraction
+    test_items, remaining_items = take_groups_until(group_items, target_test_rows)
+    val_items, train_items = take_groups_until(remaining_items, target_val_rows)
+
+    train = flatten_group_items(train_items)
+    val = flatten_group_items(val_items)
+    test = flatten_group_items(test_items)
+    split_info = {
+        "mode": "grouped-random",
+        "group_by": group_by,
+        "val_fraction": val_fraction,
+        "test_fraction": test_fraction,
+        "seed": seed,
+        "total_groups": len(groups),
+        "train_groups": len(train_items),
+        "val_groups": len(val_items),
+        "test_groups": len(test_items),
+        "train_rows": len(train),
+        "val_rows": len(val),
+        "test_rows": len(test),
+    }
+    return train, val, test, split_info
+
+
+def take_groups_until(
+    group_items: list[tuple[str, list[dict[str, str]]]],
+    target_rows: float,
+) -> tuple[list[tuple[str, list[dict[str, str]]]], list[tuple[str, list[dict[str, str]]]]]:
+    taken = []
+    remaining = []
+    count = 0
+    taking = True
+    for item in group_items:
+        if taking:
+            taken.append(item)
+            count += len(item[1])
+            if count >= target_rows:
+                taking = False
+        else:
+            remaining.append(item)
+    return taken, remaining
+
+
+def flatten_group_items(group_items: list[tuple[str, list[dict[str, str]]]]) -> list[dict[str, str]]:
+    return [row for _, group_rows in group_items for row in group_rows]
+
+
+def split_group_key(row: dict[str, str], group_by: str) -> str:
+    if group_by == "sample_date":
+        return date_part(row.get("sample_time", ""))
+    if group_by == "sample_date_location":
+        return "|".join([
+            date_part(row.get("sample_time", "")),
+            row.get("lat", ""),
+            row.get("lon", ""),
+        ])
+    raise ValueError(group_by)
+
+
+def date_part(value: str) -> str:
+    return value[:10] if value else ""
 
 
 def train_one_target(
@@ -443,6 +566,11 @@ def save_feature_list(path: Path, feature_cols: list[str], cat_features: list[st
             f.write(f"{col}{marker}\n")
 
 
+def save_split_info(split_info: dict[str, object], path: Path) -> None:
+    with path.open("w") as f:
+        json.dump(split_info, f, indent=2)
+
+
 def make_run_dir(base: Path) -> Path:
     run_dir = base / datetime.now().strftime("%Y%m%d_%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -498,6 +626,20 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--min-train-rows", type=int, default=100)
     parser.add_argument("--min-eval-rows", type=int, default=20)
+    parser.add_argument(
+        "--split-mode",
+        choices=["year", "grouped-random"],
+        default="year",
+        help="Use fixed validation/test years or a random split that keeps groups together.",
+    )
+    parser.add_argument(
+        "--split-group-by",
+        choices=["sample_date", "sample_date_location"],
+        default="sample_date",
+        help="Grouping key for --split-mode grouped-random.",
+    )
+    parser.add_argument("--val-fraction", type=float, default=0.15)
+    parser.add_argument("--test-fraction", type=float, default=0.15)
     parser.add_argument("--val-year", type=int, default=2022)
     parser.add_argument("--test-year", type=int, default=2023)
     parser.add_argument("--iterations", type=int, default=1000)

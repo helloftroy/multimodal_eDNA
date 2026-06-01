@@ -65,6 +65,19 @@ The combined table builder reads the first-pass feature table plus the rescued
 feature table, keeps the best satellite row per `sample_id`, and defaults to
 Surface samples only.
 
+To use a random split instead of year-based validation/test splits while
+keeping all rows from the same sample date together:
+
+```bash
+./run_catboost_5x5_test.sh \
+  --split-mode grouped-random \
+  --split-group-by sample_date \
+  --val-fraction 0.15 \
+  --test-fraction 0.15
+```
+
+Each run writes `split_info.json` into its run folder.
+
 By default, "best" means highest `valid_fraction_5x5`, then closest time. To
 prioritize time matching instead, use:
 
