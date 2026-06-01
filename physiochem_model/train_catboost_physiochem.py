@@ -198,6 +198,11 @@ def infer_feature_columns(
             continue
         if include_feature(col, feature_mode, include_time_features, include_location_features):
             cols.append(col)
+    if not cols:
+        raise SystemExit(
+            "No feature columns selected. For --feature-mode covariates_only, "
+            "add --include-time-features and/or --include-location-features."
+        )
     return cols
 
 
@@ -211,6 +216,9 @@ def include_feature(
         return True
     if include_location_features and col in {"lat", "lon"}:
         return True
+
+    if feature_mode == "covariates_only":
+        return False
 
     satellite_1x1 = col.endswith("_mean_1x1") or col == "valid_fraction_1x1"
     satellite_3x3 = col.endswith("_mean_3x3") or col == "valid_fraction_3x3"
@@ -619,6 +627,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--feature-mode",
         choices=[
+            "covariates_only",
             "edna_only",
             "satellite_1x1",
             "satellite_3x3",

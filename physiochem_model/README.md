@@ -87,6 +87,14 @@ By default, the 5x5 satellite mode excludes `sample_year`,
 ./run_catboost_5x5_test.sh --include-time-features --include-location-features
 ```
 
+To test those covariates without satellite features:
+
+```bash
+./run_catboost_5x5_test.sh --feature-mode covariates_only --include-time-features
+./run_catboost_5x5_test.sh --feature-mode covariates_only --include-location-features
+./run_catboost_5x5_test.sh --feature-mode covariates_only --include-time-features --include-location-features
+```
+
 Use `--split-mode year --val-year 2024 --test-year 2025` if you want the older
 year-based split again.
 
