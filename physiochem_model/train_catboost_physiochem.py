@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
-INPUT_CSV = DATA_DIR / "physiochem_training_table.csv"
+INPUT_CSV = DATA_DIR / "physiochem_combined_surface_training_table.csv"
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
 
 TARGET_COLUMNS = [
@@ -55,7 +55,13 @@ def main() -> None:
         raise SystemExit("No rows left after filtering.")
 
     target_cols = args.targets or TARGET_COLUMNS
-    feature_cols = infer_feature_columns(rows, target_cols, args.feature_mode)
+    feature_cols = infer_feature_columns(
+        rows,
+        target_cols,
+        args.feature_mode,
+        args.include_time_features,
+        args.include_location_features,
+    )
     cat_features = [col for col in CAT_FEATURES if col in feature_cols]
     train_rows, val_rows, test_rows, split_info = split_rows(rows, args)
 
@@ -65,6 +71,8 @@ def main() -> None:
 
     print(f"Rows after feature-quality filtering: {len(rows):,}")
     print(f"Feature mode: {args.feature_mode}")
+    print(f"Include time features: {args.include_time_features}")
+    print(f"Include location features: {args.include_location_features}")
     print(f"Quality filter: {args.valid_column} >= {args.min_valid_fraction:g}")
     print(f"Split mode: {split_info['mode']}")
     if split_info["mode"] == "year":
@@ -176,18 +184,34 @@ def rows_with_target(rows: list[dict[str, str]], target: str, drop_zero_targets:
     return kept
 
 
-def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str], feature_mode: str) -> list[str]:
+def infer_feature_columns(
+    rows: list[dict[str, str]],
+    target_cols: list[str],
+    feature_mode: str,
+    include_time_features: bool,
+    include_location_features: bool,
+) -> list[str]:
     target_set = set(target_cols) | set(TARGET_COLUMNS)
     cols = []
     for col in rows[0]:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if include_feature(col, feature_mode):
+        if include_feature(col, feature_mode, include_time_features, include_location_features):
             cols.append(col)
     return cols
 
 
-def include_feature(col: str, feature_mode: str) -> bool:
+def include_feature(
+    col: str,
+    feature_mode: str,
+    include_time_features: bool,
+    include_location_features: bool,
+) -> bool:
+    if include_time_features and col in {"sample_year", "sample_dayofyear"}:
+        return True
+    if include_location_features and col in {"lat", "lon"}:
+        return True
+
     satellite_1x1 = col.endswith("_mean_1x1") or col == "valid_fraction_1x1"
     satellite_3x3 = col.endswith("_mean_3x3") or col == "valid_fraction_3x3"
     satellite_5x5 = col.endswith("_mean_5x5") or col == "valid_fraction_5x5"
@@ -613,6 +637,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--valid-column", default="valid_fraction_5x5")
     parser.add_argument("--min-valid-fraction", type=float, default=0.5)
     parser.add_argument(
+        "--include-time-features",
+        action="store_true",
+        help="Add sample_year and sample_dayofyear to the selected satellite/eDNA feature set.",
+    )
+    parser.add_argument(
+        "--include-location-features",
+        action="store_true",
+        help="Add lat and lon to the selected satellite/eDNA feature set.",
+    )
+    parser.add_argument(
         "--target-transform",
         choices=["zscore", "none"],
         default="zscore",
@@ -629,7 +663,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--split-mode",
         choices=["year", "grouped-random"],
-        default="year",
+        default="grouped-random",
         help="Use fixed validation/test years or a random split that keeps groups together.",
     )
     parser.add_argument(

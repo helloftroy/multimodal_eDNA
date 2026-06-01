@@ -56,17 +56,17 @@ cd physiochem_model
 
 This uses `data/physiochem_combined_surface_training_table.csv`, keeps rows with
 `valid_fraction_5x5 >= 0.5`, uses only 5x5 OLCI reflectance/quality features,
-validates on 2024, and tests on 2025. By default, exact-zero target values are
-treated as missing for each target, and each target is z-scored using the
-training split only. Reported metrics are inverse-transformed back to the
+uses a grouped random split by sample date, and keeps all rows from the same
+date in the same train/validation/test partition. By default, exact-zero target
+values are treated as missing for each target, and each target is z-scored using
+the training split only. Reported metrics are inverse-transformed back to the
 original target units.
 
 The combined table builder reads the first-pass feature table plus the rescued
 feature table, keeps the best satellite row per `sample_id`, and defaults to
 Surface samples only.
 
-To use a random split instead of year-based validation/test splits while
-keeping all rows from the same sample date together:
+The trainer defaults to the grouped random split now. To make the split explicit:
 
 ```bash
 ./run_catboost_5x5_test.sh \
@@ -77,6 +77,18 @@ keeping all rows from the same sample date together:
 ```
 
 Each run writes `split_info.json` into its run folder.
+
+By default, the 5x5 satellite mode excludes `sample_year`,
+`sample_dayofyear`, `lat`, and `lon`. Add those covariates explicitly:
+
+```bash
+./run_catboost_5x5_test.sh --include-time-features
+./run_catboost_5x5_test.sh --include-location-features
+./run_catboost_5x5_test.sh --include-time-features --include-location-features
+```
+
+Use `--split-mode year --val-year 2024 --test-year 2025` if you want the older
+year-based split again.
 
 By default, "best" means highest `valid_fraction_5x5`, then closest time. To
 prioritize time matching instead, use:
