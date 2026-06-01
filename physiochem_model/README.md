@@ -119,6 +119,19 @@ cd physiochem_model
 ./run_catboost_5x5_all_depths_3day_test.sh
 ```
 
+For the Surface-only version of that three-day test:
+
+```bash
+python physiochem_model/make_combined_physiochem_training_table.py \
+  --selection-strategy closest-valid \
+  --depth-class Surface \
+  --max-product-gap-days 3 \
+  --output-csv physiochem_model/data/physiochem_combined_surface_3day_training_table.csv
+
+cd physiochem_model
+./run_catboost_5x5_3day_test.sh
+```
+
 ## Satellite + eDNA Table
 
 To test whether eDNA helps predict physiochemical targets, first join the
