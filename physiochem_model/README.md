@@ -78,6 +78,12 @@ The trainer defaults to the grouped random split now. To make the split explicit
 
 Each run writes `split_info.json` into its run folder.
 
+After training, the script prints a summary table and a top mean-absolute SHAP
+feature table for each target. SHAP is computed on the validation split. Outputs
+are also written to `shap_summary.csv` and `<target>_top_shap.csv` in the run
+folder. For eDNA features, ASV hashes are labeled with the matching taxonomy
+when available. Use `--top-shap-features 0` to skip SHAP reporting.
+
 By default, the 5x5 satellite mode excludes `sample_year`,
 `sample_dayofyear`, `lat`, and `lon`. Add those covariates explicitly:
 

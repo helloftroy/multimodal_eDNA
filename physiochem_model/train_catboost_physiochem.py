@@ -16,6 +16,9 @@ from pathlib import Path
 DATA_DIR = Path(__file__).resolve().parent / "data"
 INPUT_CSV = DATA_DIR / "physiochem_combined_surface_training_table.csv"
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_16S_TAXONOMY = PROJECT_DIR / "eDNA" / "seusmbon_P01to41_16S_taxonomy.tsv"
+DEFAULT_18S_TAXONOMY = PROJECT_DIR / "eDNA" / "seusmbon_P01to41_18S_taxonomy.tsv"
 
 TARGET_COLUMNS = [
     "temp",
@@ -97,6 +100,8 @@ def main() -> None:
 
     all_metrics = {}
     summary_rows = []
+    shap_summary_rows = []
+    taxonomy_by_feature = load_taxonomy_maps(args.taxonomy_16s, args.taxonomy_18s)
     for target in target_cols:
         target_train = rows_with_target(train_rows, target, args.drop_zero_targets)
         target_val = rows_with_target(val_rows, target, args.drop_zero_targets)
@@ -120,8 +125,10 @@ def main() -> None:
             cat_features,
             args,
             run_dir,
+            taxonomy_by_feature,
         )
         all_metrics[target] = metrics
+        shap_summary_rows.extend(metrics.get("top_shap_features", []))
         summary_rows.append({
             "target": target,
             "train_rows": len(target_train),
@@ -138,6 +145,9 @@ def main() -> None:
     if summary_rows:
         print_summary_table(summary_rows)
         save_summary_table(summary_rows, run_dir / "summary.csv")
+    if shap_summary_rows:
+        print_shap_summary_table(shap_summary_rows, args.top_shap_features)
+        save_shap_summary_table(shap_summary_rows, run_dir / "shap_summary.csv")
     print(f"\nSaved metrics: {run_dir / 'metrics.json'}")
 
 
@@ -431,6 +441,7 @@ def train_one_target(
     cat_features: list[str],
     args: argparse.Namespace,
     run_dir: Path,
+    taxonomy_by_feature: dict[str, str],
 ):
     target_transform = fit_target_transform(train_rows, target, args.target_transform)
     save_target_transform(target_transform, run_dir / f"{target}_target_transform.json")
@@ -464,7 +475,20 @@ def train_one_target(
         metrics["test"] = evaluate_model(model, test_pool, target_transform)
 
     save_feature_importance(model, feature_cols, run_dir / f"{target}_feature_importance.csv")
-    print(json.dumps(metrics, indent=2))
+    if args.top_shap_features > 0:
+        top_shap_features = compute_top_shap_features(
+            model,
+            val_pool,
+            feature_cols,
+            target,
+            taxonomy_by_feature,
+            args.top_shap_features,
+        )
+        metrics["top_shap_features"] = top_shap_features
+        save_shap_summary_table(top_shap_features, run_dir / f"{target}_top_shap.csv")
+    printed_metrics = dict(metrics)
+    printed_metrics.pop("top_shap_features", None)
+    print(json.dumps(printed_metrics, indent=2))
     return model, metrics
 
 
@@ -548,6 +572,77 @@ def save_feature_importance(model, feature_cols: list[str], path: Path) -> None:
         writer.writerows(rows)
 
 
+def compute_top_shap_features(
+    model,
+    pool,
+    feature_cols: list[str],
+    target: str,
+    taxonomy_by_feature: dict[str, str],
+    top_n: int,
+) -> list[dict[str, object]]:
+    import numpy as np
+
+    shap_values = model.get_feature_importance(pool, type="ShapValues")
+    values = np.asarray(shap_values)
+    if values.ndim != 2 or values.shape[1] < 2:
+        return []
+    feature_shap = values[:, :-1]
+    mean_abs = np.nanmean(np.abs(feature_shap), axis=0)
+    ranked_indices = np.argsort(mean_abs)[::-1][:top_n]
+    rows = []
+    for rank, idx in enumerate(ranked_indices, start=1):
+        feature = feature_cols[int(idx)]
+        taxonomy = taxonomy_by_feature.get(feature, "")
+        rows.append({
+            "target": target,
+            "rank": rank,
+            "feature": feature,
+            "mean_abs_shap": float(mean_abs[int(idx)]),
+            "label": display_feature_label(feature, taxonomy),
+            "taxonomy": taxonomy,
+        })
+    return rows
+
+
+def load_taxonomy_maps(path_16s: Path, path_18s: Path) -> dict[str, str]:
+    taxonomy = {}
+    taxonomy.update(load_taxonomy_map(path_16s, "16s"))
+    taxonomy.update(load_taxonomy_map(path_18s, "18s"))
+    return taxonomy
+
+
+def load_taxonomy_map(path: Path, assay_prefix: str) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    taxonomy = {}
+    with path.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        for row in reader:
+            feature_id = row.get("Feature ID", "")
+            taxon = row.get("Taxon", "")
+            if feature_id and taxon:
+                taxonomy[f"{assay_prefix}_asv_{feature_id}"] = taxon
+    return taxonomy
+
+
+def display_feature_label(feature: str, taxonomy: str) -> str:
+    if not taxonomy:
+        return feature
+    name = terminal_taxon_name(taxonomy)
+    return f"{name} ({feature})" if name else f"{feature}: {taxonomy}"
+
+
+def terminal_taxon_name(taxonomy: str) -> str:
+    parts = [part.strip() for part in taxonomy.replace(":", ";").split(";") if part.strip()]
+    for part in reversed(parts):
+        cleaned = part
+        if "__" in cleaned:
+            cleaned = cleaned.split("__", 1)[1]
+        if cleaned and cleaned.lower() not in {"uncultured", "metagenome", "na", "nan"}:
+            return cleaned
+    return ""
+
+
 def print_summary_table(rows: list[dict[str, object]]) -> None:
     columns = ["target", "train_rows", "val_rows", "test_rows", "best_iteration", "val_r2", "test_r2"]
     labels = {
@@ -574,8 +669,46 @@ def print_summary_table(rows: list[dict[str, object]]) -> None:
         print("  ".join(row[col].ljust(widths[col]) for col in columns))
 
 
+def print_shap_summary_table(rows: list[dict[str, object]], top_n: int) -> None:
+    columns = ["target", "rank", "mean_abs_shap", "feature", "label"]
+    labels = {
+        "target": "target",
+        "rank": "rank",
+        "mean_abs_shap": "mean_abs_shap",
+        "feature": "feature",
+        "label": "label",
+    }
+    rendered = []
+    for row in rows:
+        rendered.append({
+            "target": str(row.get("target", "")),
+            "rank": str(row.get("rank", "")),
+            "mean_abs_shap": format_summary_value(row.get("mean_abs_shap")),
+            "feature": str(row.get("feature", "")),
+            "label": truncate_text(str(row.get("label", "")), 96),
+        })
+    widths = {
+        col: max(len(labels[col]), *(len(row[col]) for row in rendered))
+        for col in columns
+    }
+
+    print(f"\n=== Top {top_n} Mean Absolute SHAP Features ===")
+    print("  ".join(labels[col].ljust(widths[col]) for col in columns))
+    print("  ".join("-" * widths[col] for col in columns))
+    for row in rendered:
+        print("  ".join(row[col].ljust(widths[col]) for col in columns))
+
+
 def save_summary_table(rows: list[dict[str, object]], path: Path) -> None:
     fieldnames = ["target", "train_rows", "val_rows", "test_rows", "best_iteration", "val_r2", "test_r2"]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def save_shap_summary_table(rows: list[dict[str, object]], path: Path) -> None:
+    fieldnames = ["target", "rank", "feature", "mean_abs_shap", "label", "taxonomy"]
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
@@ -588,6 +721,12 @@ def format_summary_value(value) -> str:
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
+
+
+def truncate_text(value: str, max_len: int) -> str:
+    if len(value) <= max_len:
+        return value
+    return value[: max_len - 3] + "..."
 
 
 def save_feature_list(path: Path, feature_cols: list[str], cat_features: list[str]) -> None:
@@ -692,6 +831,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose-every", type=int, default=50)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--limit-rows", type=int)
+    parser.add_argument(
+        "--top-shap-features",
+        type=int,
+        default=10,
+        help="Print/save the top N mean absolute SHAP features per target. Use 0 to skip.",
+    )
+    parser.add_argument("--taxonomy-16s", type=Path, default=DEFAULT_16S_TAXONOMY)
+    parser.add_argument("--taxonomy-18s", type=Path, default=DEFAULT_18S_TAXONOMY)
     parser.set_defaults(drop_zero_targets=True)
     return parser.parse_args()
 
