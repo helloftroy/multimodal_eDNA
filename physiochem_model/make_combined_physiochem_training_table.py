@@ -27,6 +27,13 @@ def main() -> None:
     rows = read_many_csv(args.input_csv)
     if not rows:
         raise SystemExit("No input rows found.")
+    rows_read = len(rows)
+
+    if args.max_product_gap_days is not None:
+        rows = [
+            row for row in rows
+            if abs(parse_float(row.get("product_time_gap_days", "999999"))) <= args.max_product_gap_days
+        ]
 
     best_rows = choose_best_row_per_sample(rows, args.selection_strategy, args.min_valid_fraction)
     rows_after_best = len(best_rows)
@@ -40,7 +47,9 @@ def main() -> None:
     write_csv(args.output_csv, best_rows)
 
     print(f"Wrote: {args.output_csv}")
-    print(f"Input rows read: {len(rows):,}")
+    print(f"Input rows read: {rows_read:,}")
+    if args.max_product_gap_days is not None:
+        print(f"Rows within max product gap: {len(rows):,} (<= {args.max_product_gap_days:g} days)")
     print(f"Best rows retained before depth filter: {rows_after_best:,}")
     print(f"Selection strategy: {args.selection_strategy}")
     print(f"Depth filter: {args.depth_class}")
@@ -130,6 +139,11 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument("--min-valid-fraction", type=float, default=0.5)
+    parser.add_argument(
+        "--max-product-gap-days",
+        type=float,
+        help="Only consider product/sample matches within this many absolute days.",
+    )
     parser.add_argument(
         "--depth-class",
         choices=["Surface", "Bottom", "Mid", "all"],

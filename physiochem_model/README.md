@@ -105,6 +105,20 @@ cd physiochem_model
 ./run_catboost_5x5_all_depths_test.sh
 ```
 
+To test the same all-depth setup while only considering products within three
+days of the sample:
+
+```bash
+python physiochem_model/make_combined_physiochem_training_table.py \
+  --selection-strategy closest-valid \
+  --depth-class all \
+  --max-product-gap-days 3 \
+  --output-csv physiochem_model/data/physiochem_combined_all_depths_3day_training_table.csv
+
+cd physiochem_model
+./run_catboost_5x5_all_depths_3day_test.sh
+```
+
 ## Satellite + eDNA Table
 
 To test whether eDNA helps predict physiochemical targets, first join the
