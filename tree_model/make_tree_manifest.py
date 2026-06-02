@@ -13,7 +13,11 @@ import math
 
 
 REPO_DIR = Path(__file__).resolve().parents[1]
-FWC_FIM_CSV = REPO_DIR / "fish" / "fwc_fim_2016_onward.csv"
+FWC_FIM_CSV = (
+    REPO_DIR / "fish" / "fwc_fim_2016_onward.csv"
+    if (REPO_DIR / "fish" / "fwc_fim_2016_onward.csv").exists()
+    else REPO_DIR.parent / "fish" / "fwc_fim_2016_onward.csv"
+)
 CATALOGUE_CSV = REPO_DIR / "satellite" / "granite_data" / "catalogue.csv"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 OUT_CSV = DATA_DIR / "tree_fwc_fim_olci_manifest.csv"
