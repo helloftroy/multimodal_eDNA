@@ -42,6 +42,7 @@ def main() -> None:
     if not rows:
         raise SystemExit(f"No rows found in {args.input_csv}")
 
+    add_derived_columns(rows)
     rows = filter_rows(rows, args.min_valid_fraction)
     if args.limit_rows:
         rows = rows[: args.limit_rows]
@@ -49,7 +50,13 @@ def main() -> None:
         raise SystemExit("No rows left after filtering.")
 
     target_cols = target_columns(args.target_mode)
-    feature_cols = infer_feature_columns(rows, target_cols)
+    feature_cols = infer_feature_columns(
+        rows,
+        target_cols,
+        args.feature_mode,
+        args.include_time_features,
+        args.include_location_features,
+    )
     cat_features = [col for col in CAT_FEATURES if col in feature_cols]
 
     train_rows, val_rows, test_rows = split_by_year(rows, args.val_year, args.test_year)
@@ -57,6 +64,9 @@ def main() -> None:
     save_feature_list(run_dir / "feature_columns.txt", feature_cols, cat_features)
 
     print(f"Rows after filtering: {len(rows):,}")
+    print(f"Feature mode: {args.feature_mode}")
+    print(f"Include time features: {args.include_time_features}")
+    print(f"Include location features: {args.include_location_features}")
     print(f"Train/val/test rows: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
     print(f"Feature columns: {len(feature_cols):,}")
     print(f"Categorical features: {cat_features}")
@@ -103,6 +113,15 @@ def read_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def add_derived_columns(rows: list[dict[str, str]]) -> None:
+    for row in rows:
+        if row.get("fish_time"):
+            fish_time = parse_utc(row["fish_time"])
+            row.setdefault("fish_year", str(fish_time.year))
+            row.setdefault("fish_month", str(fish_time.month))
+            row.setdefault("fish_dayofyear", str(fish_time.timetuple().tm_yday))
+
+
 def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float) -> list[dict[str, str]]:
     kept = []
     for row in rows:
@@ -126,14 +145,43 @@ def target_columns(mode: str) -> list[str]:
     raise ValueError(mode)
 
 
-def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) -> list[str]:
+def infer_feature_columns(
+    rows: list[dict[str, str]],
+    target_cols: list[str],
+    feature_mode: str,
+    include_time_features: bool,
+    include_location_features: bool,
+) -> list[str]:
     sample = rows[0]
     target_set = set(target_cols) | set(ALL_TARGETS)
     cols = []
     for col in sample:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if reflectance_mean_feature(col) or col in {
+        if include_feature(col, feature_mode, include_time_features, include_location_features):
+            cols.append(col)
+    if not cols:
+        raise SystemExit(
+            "No feature columns selected. For --feature-mode covariates_only, "
+            "add --include-time-features and/or --include-location-features."
+        )
+    return cols
+
+
+def include_feature(
+    col: str,
+    feature_mode: str,
+    include_time_features: bool,
+    include_location_features: bool,
+) -> bool:
+    if include_time_features and col in {"fish_year", "fish_dayofyear"}:
+        return True
+    if include_location_features and col in {"fish_lat", "fish_lon"}:
+        return True
+    if feature_mode == "covariates_only":
+        return False
+    if feature_mode == "full":
+        return reflectance_mean_feature(col) or col in {
             "fish_year",
             "fish_month",
             "fish_dayofyear",
@@ -155,9 +203,8 @@ def infer_feature_columns(rows: list[dict[str, str]], target_cols: list[str]) ->
             "window_cols_5x5",
             "valid_fraction_5x5",
             "product_dayofyear",
-        }:
-            cols.append(col)
-    return cols
+        }
+    raise ValueError(feature_mode)
 
 
 def reflectance_mean_feature(col: str) -> bool:
@@ -181,6 +228,10 @@ def split_by_year(
         else:
             train.append(row)
     return train, val, test
+
+
+def parse_utc(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def train_one_target(
@@ -307,6 +358,21 @@ def parse_args() -> argparse.Namespace:
         "--target-mode",
         choices=["presence", "log_count", "raw_count"],
         default="presence",
+    )
+    parser.add_argument(
+        "--feature-mode",
+        choices=["full", "covariates_only"],
+        default="full",
+    )
+    parser.add_argument(
+        "--include-time-features",
+        action="store_true",
+        help="Add fish_year and fish_dayofyear.",
+    )
+    parser.add_argument(
+        "--include-location-features",
+        action="store_true",
+        help="Add fish_lat and fish_lon.",
     )
     parser.add_argument("--min-valid-fraction", type=float, default=0.8)
     parser.add_argument("--val-year", type=int, default=2022)

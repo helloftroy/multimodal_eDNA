@@ -43,6 +43,21 @@ Use `--retry-failed` to revisit products recorded in the failed-products log.
 The CatBoost trainer prints progress to the terminal and writes models,
 metrics, and feature importances under `tree_model/runs/`.
 
+## Covariate Checks
+
+To test fish models using only time and/or location, use the full manifest
+instead of waiting for satellite extraction:
+
+```bash
+tree_model/run_catboost_fish_covariates_test.sh --include-time-features
+tree_model/run_catboost_fish_covariates_test.sh --include-location-features
+tree_model/run_catboost_fish_covariates_test.sh --include-time-features --include-location-features
+```
+
+These use `fish_year`/`fish_dayofyear` for time and `fish_lat`/`fish_lon` for
+location. By default the target mode is `presence`; override with
+`TARGET_MODE=log_count` or `TARGET_MODE=raw_count`.
+
 ## Rescue Run
 
 After the first feature table finishes, make a rescue manifest for events that
