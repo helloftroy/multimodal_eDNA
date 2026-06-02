@@ -40,8 +40,9 @@ python tree_model/run_tree_feature_pipeline.py
 
 Use `--retry-failed` to revisit products recorded in the failed-products log.
 
-The CatBoost trainer prints progress to the terminal and writes models,
-metrics, and feature importances under `tree_model/runs/`.
+The CatBoost trainer prints progress plus a final summary table to the
+terminal, and writes models, metrics, summary tables, and feature importances
+under `tree_model/runs/`.
 
 ## Covariate Checks
 

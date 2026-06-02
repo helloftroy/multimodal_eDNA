@@ -74,6 +74,7 @@ def main() -> None:
     print(f"Run dir: {run_dir}")
 
     all_metrics = {}
+    summary_rows = []
     for target in target_cols:
         print(f"\n=== Training target: {target} ===")
         model, metrics = train_one_target(
@@ -88,10 +89,14 @@ def main() -> None:
             run_dir,
         )
         all_metrics[target] = metrics
+        summary_rows.append(summary_row(target, len(train_rows), len(val_rows), len(test_rows), metrics))
         model.save_model(run_dir / f"{target}.cbm")
 
     with (run_dir / "metrics.json").open("w") as f:
         json.dump(all_metrics, f, indent=2)
+    if summary_rows:
+        print_summary_table(summary_rows, args.target_mode)
+        save_summary_table(summary_rows, run_dir / "summary.csv")
     print(f"\nSaved metrics: {run_dir / 'metrics.json'}")
 
 
@@ -334,6 +339,106 @@ def save_feature_importance(model, feature_cols: list[str], path: Path) -> None:
         writer = csv.writer(f)
         writer.writerow(["feature", "importance"])
         writer.writerows(rows)
+
+
+def summary_row(
+    target: str,
+    train_rows: int,
+    val_rows: int,
+    test_rows: int,
+    metrics: dict[str, object],
+) -> dict[str, object]:
+    validation = metrics.get("validation", {})
+    test = metrics.get("test", {})
+    return {
+        "target": target,
+        "train_rows": train_rows,
+        "val_rows": val_rows,
+        "test_rows": test_rows,
+        "best_iteration": metrics.get("best_iteration"),
+        "val_roc_auc": validation.get("roc_auc") if isinstance(validation, dict) else None,
+        "test_roc_auc": test.get("roc_auc") if isinstance(test, dict) else None,
+        "val_average_precision": validation.get("average_precision") if isinstance(validation, dict) else None,
+        "test_average_precision": test.get("average_precision") if isinstance(test, dict) else None,
+        "val_r2": validation.get("r2") if isinstance(validation, dict) else None,
+        "test_r2": test.get("r2") if isinstance(test, dict) else None,
+    }
+
+
+def print_summary_table(rows: list[dict[str, object]], target_mode: str) -> None:
+    if target_mode == "presence":
+        columns = [
+            "target",
+            "train_rows",
+            "val_rows",
+            "test_rows",
+            "best_iteration",
+            "val_roc_auc",
+            "test_roc_auc",
+            "val_average_precision",
+            "test_average_precision",
+        ]
+        labels = {
+            "target": "target",
+            "train_rows": "train",
+            "val_rows": "val",
+            "test_rows": "test",
+            "best_iteration": "best_iter",
+            "val_roc_auc": "val_auc",
+            "test_roc_auc": "test_auc",
+            "val_average_precision": "val_ap",
+            "test_average_precision": "test_ap",
+        }
+    else:
+        columns = ["target", "train_rows", "val_rows", "test_rows", "best_iteration", "val_r2", "test_r2"]
+        labels = {
+            "target": "target",
+            "train_rows": "train",
+            "val_rows": "val",
+            "test_rows": "test",
+            "best_iteration": "best_iter",
+            "val_r2": "val_r2",
+            "test_r2": "test_r2",
+        }
+
+    rendered = [{col: format_summary_value(row.get(col)) for col in columns} for row in rows]
+    widths = {
+        col: max(len(labels[col]), *(len(row[col]) for row in rendered))
+        for col in columns
+    }
+    print("\n=== Summary ===")
+    print("  ".join(labels[col].ljust(widths[col]) for col in columns))
+    print("  ".join("-" * widths[col] for col in columns))
+    for row in rendered:
+        print("  ".join(row[col].ljust(widths[col]) for col in columns))
+
+
+def save_summary_table(rows: list[dict[str, object]], path: Path) -> None:
+    fieldnames = [
+        "target",
+        "train_rows",
+        "val_rows",
+        "test_rows",
+        "best_iteration",
+        "val_roc_auc",
+        "test_roc_auc",
+        "val_average_precision",
+        "test_average_precision",
+        "val_r2",
+        "test_r2",
+    ]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def format_summary_value(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.4f}"
+    return str(value)
 
 
 def save_feature_list(path: Path, feature_cols: list[str], cat_features: list[str]) -> None:
