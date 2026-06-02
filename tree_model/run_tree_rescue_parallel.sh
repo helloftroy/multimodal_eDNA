@@ -10,10 +10,14 @@ RETRY_FAILED="${RETRY_FAILED:-0}"
 PRODUCTS_DIR="${PRODUCTS_DIR:-tree_model/products}"
 SHARD_DIR="${SHARD_DIR:-tree_model/data/rescue_shards}"
 MANIFEST_CSV="${MANIFEST_CSV:-tree_model/data/tree_fwc_fim_rescue_olci_manifest.csv}"
+RESCUE_MAX_DAYS="${RESCUE_MAX_DAYS:-14}"
+CANDIDATES_PER_EVENT="${CANDIDATES_PER_EVENT:-4}"
 
 if [[ "${MAKE_MANIFEST}" == "1" ]]; then
   "${PYTHON_BIN}" tree_model/make_tree_rescue_manifest.py \
-    --out-csv "${MANIFEST_CSV}"
+    --out-csv "${MANIFEST_CSV}" \
+    --max-days "${RESCUE_MAX_DAYS}" \
+    --candidates-per-event "${CANDIDATES_PER_EVENT}"
 fi
 
 "${PYTHON_BIN}" tree_model/split_manifest_by_product.py \
