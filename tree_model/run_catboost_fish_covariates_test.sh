@@ -9,7 +9,7 @@ PYTHON_BIN="${PYTHON_BIN:-python}"
   --input-csv tree_model/data/tree_fwc_fim_olci_manifest.csv \
   --feature-mode covariates_only \
   --min-valid-fraction 0 \
-  --target-mode "${TARGET_MODE:-presence}" \
+  --target-mode "${TARGET_MODE:-log_count}" \
   --iterations "${ITERATIONS:-300}" \
   --learning-rate "${LEARNING_RATE:-0.05}" \
   --depth "${DEPTH:-6}" \

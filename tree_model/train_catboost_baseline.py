@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Train CatBoost baselines from the tree-model feature table.
 
-This script trains one model per target. By default it uses the binary
-presence targets for the top three FWC FIM species and prints training progress
-to the terminal.
+This script trains one model per target. By default it predicts log1p(count)
+targets for the top three FWC FIM species and prints training progress to the
+terminal.
 """
 
 from __future__ import annotations
@@ -462,7 +462,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--target-mode",
         choices=["presence", "log_count", "raw_count"],
-        default="presence",
+        default="log_count",
     )
     parser.add_argument(
         "--feature-mode",

@@ -7,7 +7,7 @@ Workflow:
 ```bash
 python tree_model/make_tree_manifest.py --fwc-csv /path/to/fwc_fim_2016_onward.csv
 python tree_model/run_tree_feature_pipeline.py --limit-products 5 --overwrite
-python tree_model/train_catboost_baseline.py --target-mode presence
+python tree_model/train_catboost_baseline.py --target-mode log_count
 ```
 
 The feature table uses one row per FWC FIM reference event. Satellite features
@@ -56,8 +56,10 @@ tree_model/run_catboost_fish_covariates_test.sh --include-time-features --includ
 ```
 
 These use `fish_year`/`fish_dayofyear` for time and `fish_lat`/`fish_lon` for
-location. By default the target mode is `presence`; override with
-`TARGET_MODE=log_count` or `TARGET_MODE=raw_count`.
+location. By default the target mode is `log_count`, which predicts the
+existing `log1p(count)` abundance columns and prints R2/RMSE-style regression
+metrics. Override with `TARGET_MODE=presence` for classification or
+`TARGET_MODE=raw_count` for untransformed counts.
 
 ## Rescue Run
 
