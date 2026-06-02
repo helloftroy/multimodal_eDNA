@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PYTHON_BIN="${PYTHON_BIN:-/Users/hellpark/miniforge3/bin/python}"
+PYTHON_BIN="${PYTHON_BIN:-python}"
 
 "$PYTHON_BIN" tree_model/train_catboost_baseline.py \
   --input-csv tree_model/data/tree_fwc_fim_olci_manifest.csv \
