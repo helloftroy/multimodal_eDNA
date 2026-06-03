@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
-"$PYTHON_BIN" physiochem_model/train_catboost_physiochem.py \
+"$PYTHON_BIN" physiochem_model/catboost/train_catboost_physiochem.py \
   --input-csv physiochem_model/data/physiochem_satellite_edna_all_depths_training_table.csv.gz \
   --feature-mode satellite_edna_5x5 \
   --valid-column valid_fraction_5x5 \

@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
-"$PYTHON_BIN" train_catboost_physiochem.py \
-  --input-csv data/physiochem_combined_surface_training_table.csv \
-  --feature-mode satellite_5x5 \
-  --valid-column valid_fraction_5x5 \
-  --min-valid-fraction 0.5 \
-  --val-year 2024 \
-  --test-year 2025 \
+"$PYTHON_BIN" tree_model/catboost/train_catboost_baseline.py \
+  --input-csv tree_model/data/tree_fwc_fim_olci_manifest.csv \
+  --feature-mode covariates_only \
+  --min-valid-fraction 0 \
+  --target-mode "${TARGET_MODE:-log_count}" \
   --iterations "${ITERATIONS:-300}" \
   --learning-rate "${LEARNING_RATE:-0.05}" \
   --depth "${DEPTH:-6}" \
