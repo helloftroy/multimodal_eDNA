@@ -21,6 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
+from make_tree_manifest import TOP_SPECIES
+
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_DIR / "satellite"))
@@ -51,15 +53,9 @@ OLCI_BAND_STEMS = [
     "Oa21_reflectance",
 ]
 TARGET_COLUMNS = [
-    "eucinostomus",
-    "eucinostomus_present",
-    "eucinostomus_log1p",
-    "pinfish",
-    "pinfish_present",
-    "pinfish_log1p",
-    "blue_crab",
-    "blue_crab_present",
-    "blue_crab_log1p",
+    target_col
+    for _, short in TOP_SPECIES
+    for target_col in (short, f"{short}_present", f"{short}_log1p")
 ]
 EXTRA_MANIFEST_COLUMNS = [
     "rescue_reason",

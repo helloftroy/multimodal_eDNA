@@ -2,7 +2,7 @@
 """Train CatBoost baselines from the tree-model feature table.
 
 This script trains one model per target. By default it predicts log1p(count)
-targets for the top three FWC FIM species and prints training progress to the
+targets for the top ten FWC FIM species/taxa and prints training progress to the
 terminal.
 """
 
@@ -21,9 +21,20 @@ DATA_DIR = MODEL_DIR / "data"
 INPUT_CSV = DATA_DIR / "tree_training_table.csv"
 RUNS_DIR = MODEL_DIR / "runs"
 
-PRESENCE_TARGETS = ["eucinostomus_present", "pinfish_present", "blue_crab_present"]
-LOG_COUNT_TARGETS = ["eucinostomus_log1p", "pinfish_log1p", "blue_crab_log1p"]
-RAW_COUNT_TARGETS = ["eucinostomus", "pinfish", "blue_crab"]
+RAW_COUNT_TARGETS = [
+    "eucinostomus",
+    "pinfish",
+    "blue_crab",
+    "tidewater_mojarra",
+    "bay_anchovy",
+    "silver_jenny",
+    "silversides",
+    "clown_goby",
+    "pink_shrimp",
+    "silver_perch",
+]
+PRESENCE_TARGETS = [f"{target}_present" for target in RAW_COUNT_TARGETS]
+LOG_COUNT_TARGETS = [f"{target}_log1p" for target in RAW_COUNT_TARGETS]
 ALL_TARGETS = PRESENCE_TARGETS + LOG_COUNT_TARGETS + RAW_COUNT_TARGETS
 
 CAT_FEATURES = ["gear", "product_before_fish"]

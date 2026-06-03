@@ -26,6 +26,13 @@ TOP_SPECIES = [
     ("Eucinostomus spp.", "eucinostomus"),
     ("Lagodon rhomboides", "pinfish"),
     ("Callinectes sapidus", "blue_crab"),
+    ("Eucinostomus harengulus", "tidewater_mojarra"),
+    ("Anchoa mitchilli", "bay_anchovy"),
+    ("Eucinostomus gula", "silver_jenny"),
+    ("Menidia spp.", "silversides"),
+    ("Microgobius gulosus", "clown_goby"),
+    ("Farfantepenaeus duorarum", "pink_shrimp"),
+    ("Bairdiella chrysoura", "silver_perch"),
 ]
 
 
@@ -178,6 +185,7 @@ def closest_product(
 
 def write_manifest(rows: list[dict[str, str]], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    target_columns = [short for _, short in TOP_SPECIES]
     fieldnames = [
         "fish_event_id",
         "fish_time",
@@ -191,16 +199,9 @@ def write_manifest(rows: list[dict[str, str]], path: Path) -> None:
         "product_end_utc",
         "product_time_gap_days",
         "product_before_fish",
-        "eucinostomus",
-        "eucinostomus_present",
-        "eucinostomus_log1p",
-        "pinfish",
-        "pinfish_present",
-        "pinfish_log1p",
-        "blue_crab",
-        "blue_crab_present",
-        "blue_crab_log1p",
     ]
+    for col in target_columns:
+        fieldnames.extend([col, f"{col}_present", f"{col}_log1p"])
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
