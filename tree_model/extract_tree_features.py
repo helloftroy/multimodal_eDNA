@@ -21,8 +21,6 @@ from pathlib import Path
 
 import numpy as np
 
-from make_tree_manifest import TOP_SPECIES
-
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_DIR / "satellite"))
@@ -51,11 +49,6 @@ OLCI_BAND_STEMS = [
     "Oa17_reflectance",
     "Oa18_reflectance",
     "Oa21_reflectance",
-]
-TARGET_COLUMNS = [
-    target_col
-    for _, short in TOP_SPECIES
-    for target_col in (short, f"{short}_present", f"{short}_log1p")
 ]
 EXTRA_MANIFEST_COLUMNS = [
     "rescue_reason",
@@ -117,7 +110,18 @@ def process_product(product_name: str, rows: list[dict[str, str]], args: argpars
         rr, cc, distance_km = nearest_pixel(lat, lon, fish_lat, fish_lon, args.search_degrees)
         if rr is None or cc is None:
             continue
-        feature_row = summarize_windows(row, band_arrays, valid_mask, lat, lon, rr, cc, distance_km, args.window_size)
+        feature_row = summarize_windows(
+            row,
+            band_arrays,
+            valid_mask,
+            lat,
+            lon,
+            rr,
+            cc,
+            distance_km,
+            args.window_size,
+            target_columns_from_row(row),
+        )
         out_rows.append(feature_row)
 
     if not args.keep_products:
@@ -180,6 +184,7 @@ def summarize_windows(
     cc: int,
     distance_km: float,
     window_size: int,
+    target_columns: list[str],
 ) -> dict[str, str]:
     fish_time = parse_utc(row["fish_time"])
     product_time = parse_utc(row["product_start_utc"])
@@ -216,9 +221,33 @@ def summarize_windows(
             usable = arr[valid]
             value = float(np.nanmean(usable)) if usable.size else float("nan")
             feature[f"{band_short_name(stem)}_mean_{label}"] = "" if np.isnan(value) else f"{value:.8g}"
-    for target in TARGET_COLUMNS:
+    for target in target_columns:
         feature[target] = row[target]
     return feature
+
+
+BASE_MANIFEST_COLUMNS = {
+    "fish_event_id",
+    "fish_time",
+    "fish_date",
+    "fish_lat",
+    "fish_lon",
+    "gear",
+    "product_id",
+    "product_name",
+    "product_start_utc",
+    "product_end_utc",
+    "product_time_gap_days",
+    "product_before_fish",
+    *EXTRA_MANIFEST_COLUMNS,
+}
+
+
+def target_columns_from_row(row: dict[str, str]) -> list[str]:
+    return [
+        col for col in row
+        if col not in BASE_MANIFEST_COLUMNS and not col.startswith("_")
+    ]
 
 
 def selected_window_sizes(max_window_size: int) -> tuple[int, ...]:
@@ -284,7 +313,15 @@ def write_features(rows: list[dict[str, str]], path: Path) -> None:
         label = window_label(size)
         fieldnames.extend([f"window_rows_{label}", f"window_cols_{label}", f"valid_fraction_{label}"])
         fieldnames.extend(f"{band_short_name(stem)}_mean_{label}" for stem in OLCI_BAND_STEMS)
-    fieldnames.extend(TARGET_COLUMNS)
+    feature_field_set = set(fieldnames)
+    target_columns: list[str] = []
+    for row in rows:
+        for col in row:
+            if col in feature_field_set or col.startswith("_"):
+                continue
+            if col not in target_columns:
+                target_columns.append(col)
+    fieldnames.extend(target_columns)
     with path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()

@@ -61,10 +61,14 @@ def main() -> None:
     if not rows:
         raise SystemExit("No rows left after filtering.")
 
-    target_cols = target_columns(args.target_mode)
+    target_cols = target_columns(args.target_mode, rows[0])
+    if not target_cols:
+        raise SystemExit(f"No {args.target_mode} target columns found in {args.input_csv}")
+    all_target_cols = all_target_columns(rows[0])
     feature_cols = infer_feature_columns(
         rows,
         target_cols,
+        all_target_cols,
         args.feature_mode,
         args.grid_size,
         args.include_time_features,
@@ -166,19 +170,49 @@ def filter_rows(rows: list[dict[str, str]], valid_column: str, min_valid_fractio
     return kept
 
 
-def target_columns(mode: str) -> list[str]:
+def target_columns(mode: str, sample: dict[str, str]) -> list[str]:
+    sample_cols = set(sample)
     if mode == "presence":
-        return PRESENCE_TARGETS
+        fixed = [target for target in PRESENCE_TARGETS if target in sample_cols]
+        return fixed or sorted(col for col in sample if col.endswith("_present"))
     if mode == "log_count":
-        return LOG_COUNT_TARGETS
+        fixed = [target for target in LOG_COUNT_TARGETS if target in sample_cols]
+        return fixed or sorted(col for col in sample if col.endswith("_log1p"))
     if mode == "raw_count":
-        return RAW_COUNT_TARGETS
+        fixed = [target for target in RAW_COUNT_TARGETS if target in sample_cols]
+        if fixed:
+            return fixed
+        return sorted(raw_target_columns_from_suffixes(sample))
     raise ValueError(mode)
+
+
+def all_target_columns(sample: dict[str, str]) -> set[str]:
+    targets = set()
+    for col in sample:
+        if col.endswith("_present"):
+            base = col.removesuffix("_present")
+            targets.update({base, col, f"{base}_log1p"})
+        elif col.endswith("_log1p"):
+            base = col.removesuffix("_log1p")
+            targets.update({base, f"{base}_present", col})
+    targets.update(ALL_TARGETS)
+    return {col for col in targets if col in sample}
+
+
+def raw_target_columns_from_suffixes(sample: dict[str, str]) -> set[str]:
+    raw_targets = set()
+    for col in sample:
+        if col.endswith("_present"):
+            raw_targets.add(col.removesuffix("_present"))
+        elif col.endswith("_log1p"):
+            raw_targets.add(col.removesuffix("_log1p"))
+    return {col for col in raw_targets if col in sample}
 
 
 def infer_feature_columns(
     rows: list[dict[str, str]],
     target_cols: list[str],
+    all_target_cols: set[str],
     feature_mode: str,
     grid_size: str,
     include_time_features: bool,
@@ -188,7 +222,7 @@ def infer_feature_columns(
     include_gear: bool,
 ) -> list[str]:
     sample = rows[0]
-    target_set = set(target_cols) | set(ALL_TARGETS)
+    target_set = set(target_cols) | all_target_cols
     cols = []
     for col in sample:
         if col in DROP_COLUMNS or col in target_set:
