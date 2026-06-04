@@ -97,8 +97,10 @@ def download_with_retries(
     for attempt in range(1, args.download_retries + 1):
         try:
             if token is None or attempt > 1:
+                print("  requesting fresh CDSE token", flush=True)
                 token = get_access_token()
-                print("  acquired fresh CDSE token")
+                print("  acquired fresh CDSE token", flush=True)
+            print(f"  starting product download with timeout={args.timeout:g}s", flush=True)
             download_product(product_id, dest, token, args.timeout)
             return True, token, ""
         except Exception as exc:

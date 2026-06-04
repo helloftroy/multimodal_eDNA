@@ -26,6 +26,7 @@ CDSE_TOKEN_URL = (
 )
 CDSE_CLIENT_ID = "cdse-public"
 DOWNLOAD_BASE_URL = "https://download.dataspace.copernicus.eu/odata/v1/Products"
+DEFAULT_TOKEN_TIMEOUT = 300.0
 
 
 def get_cdse_token(
@@ -51,6 +52,7 @@ def get_cdse_token(
     if totp:
         form["totp"] = totp
 
+    timeout = float(os.getenv("CDSE_TOKEN_TIMEOUT", str(DEFAULT_TOKEN_TIMEOUT)))
     data = urllib.parse.urlencode(form).encode("utf-8")
     request = urllib.request.Request(
         CDSE_TOKEN_URL,
@@ -59,7 +61,7 @@ def get_cdse_token(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as resp:
+        with urllib.request.urlopen(request, timeout=timeout, context=ssl_context()) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")

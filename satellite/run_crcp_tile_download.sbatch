@@ -29,6 +29,7 @@ fi
 export CDSE_USERNAME
 export CDSE_PASSWORD
 export CDSE_SSL_NO_VERIFY="${CDSE_SSL_NO_VERIFY:-0}"
+export CDSE_TOKEN_TIMEOUT="${CDSE_TOKEN_TIMEOUT:-300}"
 
 # Defaults can be overridden at submit time:
 #   sbatch --export=ALL,BATCH_SIZE=2,MAX_BATCHES=10 run_crcp_tile_download.sbatch
