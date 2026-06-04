@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import ssl
 import urllib.error
 import urllib.parse
@@ -66,12 +67,24 @@ def get_cdse_token(
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"CDSE token request failed HTTP {exc.code}: {body}") from exc
+    except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+        raise RuntimeError(
+            f"CDSE token request failed before download. Could not reach {CDSE_TOKEN_URL} "
+            f"within CDSE_TOKEN_TIMEOUT={timeout:g}s: {exc}"
+        ) from exc
 
 
-def get_access_token() -> str:
+def env_access_token() -> str | None:
     pasted = os.getenv("CDSE_ACCESS_TOKEN")
     if pasted:
         return pasted.strip().strip("\"'`“”‘’")
+    return None
+
+
+def get_access_token() -> str:
+    pasted = env_access_token()
+    if pasted:
+        return pasted
     return get_cdse_token()["access_token"]
 
 

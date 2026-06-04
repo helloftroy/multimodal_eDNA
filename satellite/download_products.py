@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-from auth import get_access_token, ssl_context, DOWNLOAD_BASE_URL
+from auth import env_access_token, get_access_token, ssl_context, DOWNLOAD_BASE_URL
 
 CATALOGUE_CSV = Path(__file__).resolve().parent / "granite_data" / "catalogue.csv"
 LOG_CSV = Path(__file__).resolve().parent / "granite_data" / "download_log.csv"
@@ -94,12 +95,24 @@ def download_with_retries(
     args: argparse.Namespace,
 ) -> tuple[bool, str | None, str]:
     error = ""
+    env_token = env_access_token()
     for attempt in range(1, args.download_retries + 1):
         try:
             if token is None or attempt > 1:
-                print("  requesting fresh CDSE token", flush=True)
-                token = get_access_token()
-                print("  acquired fresh CDSE token", flush=True)
+                if env_token:
+                    print("  using CDSE_ACCESS_TOKEN from environment", flush=True)
+                    token = env_token
+                else:
+                    print(
+                        f"  requesting fresh CDSE token "
+                        f"(timeout={os.getenv('CDSE_TOKEN_TIMEOUT', '300')}s)",
+                        flush=True,
+                    )
+                    try:
+                        token = get_access_token()
+                    except Exception as exc:
+                        raise RuntimeError(f"token request failed: {exc}") from exc
+                    print("  acquired fresh CDSE token", flush=True)
             print(f"  starting product download with timeout={args.timeout:g}s", flush=True)
             download_product(product_id, dest, token, args.timeout)
             return True, token, ""
