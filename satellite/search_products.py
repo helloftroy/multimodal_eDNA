@@ -31,7 +31,8 @@ PRODUCT_PREFIXES = ("S3A_OL_2_WFR", "S3B_OL_2_WFR", "S3A_SL_2_WST", "S3B_SL_2_WS
 # Days to search per catalogue request (avoid huge result pages)
 SEARCH_WINDOW_DAYS = 30
 MAX_PER_REQUEST = 1000
-RETRIES = 4
+RETRIES = 8
+RETRY_BASE_SLEEP = 30.0
 
 # Sentinel-3A routine OLCI availability begins in 2016. The end date is
 # exclusive, so the dynamic default includes products up through today.
@@ -75,7 +76,7 @@ def search_all_windows(
     window_start = start
     while window_start < end:
         window_end = min(window_start + timedelta(days=SEARCH_WINDOW_DAYS), end)
-        batch = search_window(prefix, window_start, window_end, bbox)
+        batch = search_window(prefix, window_start, window_end, bbox, args)
         products.extend(batch)
         print(
             f"  {prefix} {window_start.date()} – {window_end.date()}: {len(batch)}",
@@ -90,11 +91,12 @@ def search_window(
     start: datetime,
     end: datetime,
     bbox: tuple[float, float, float, float],
+    args: argparse.Namespace,
 ) -> list[dict]:
     products: list[dict] = []
     skip = 0
     while True:
-        page = search_window_page(prefix, start, end, bbox, skip)
+        page = search_window_page(prefix, start, end, bbox, skip, args)
         products.extend(page)
         if len(page) < MAX_PER_REQUEST:
             return products
@@ -108,6 +110,7 @@ def search_window_page(
     end: datetime,
     bbox: tuple[float, float, float, float],
     skip: int,
+    args: argparse.Namespace,
 ) -> list[dict]:
     west, south, east, north = bbox
     polygon_wkt = (
@@ -131,15 +134,31 @@ def search_window_page(
     url = f"{CATALOGUE_URL}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
 
-    for attempt in range(RETRIES + 1):
+    for attempt in range(args.retries + 1):
         try:
-            with urllib.request.urlopen(req, timeout=60, context=ssl_context()) as resp:
+            with urllib.request.urlopen(req, timeout=args.timeout, context=ssl_context()) as resp:
                 return json.loads(resp.read().decode("utf-8")).get("value", [])
         except urllib.error.HTTPError as exc:
-            if exc.code not in {429, 500, 502, 503, 504} or attempt == RETRIES:
+            if exc.code not in {429, 500, 502, 503, 504} or attempt == args.retries:
                 raise
-            time.sleep(2 * (attempt + 1))
+            sleep_seconds = retry_sleep_seconds(exc, attempt, args.retry_base_sleep)
+            print(
+                f"    catalogue request HTTP {exc.code}; "
+                f"sleeping {sleep_seconds:g}s before retry {attempt + 1}/{args.retries}",
+                flush=True,
+            )
+            time.sleep(sleep_seconds)
     return []
+
+
+def retry_sleep_seconds(exc: urllib.error.HTTPError, attempt: int, base_sleep: float) -> float:
+    retry_after = exc.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return float(retry_after)
+        except ValueError:
+            pass
+    return min(base_sleep * (2 ** attempt), 900.0)
 
 
 def write_catalogue(products: list[dict], bbox: tuple[float, float, float, float]) -> None:
@@ -229,6 +248,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--bbox-east", type=float, default=-79.9)
     p.add_argument("--bbox-south", type=float, default=24.4)
     p.add_argument("--bbox-north", type=float, default=27.2)
+    p.add_argument("--timeout", type=float, default=120.0, help="Catalogue request timeout in seconds.")
+    p.add_argument("--retries", type=int, default=RETRIES, help="Retries per catalogue page request.")
+    p.add_argument(
+        "--retry-base-sleep",
+        type=float,
+        default=RETRY_BASE_SLEEP,
+        help="Base sleep seconds for exponential backoff on HTTP 429/5xx.",
+    )
     return p.parse_args()
 
 

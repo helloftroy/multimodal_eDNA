@@ -23,6 +23,9 @@ MAX_BATCHES="${MAX_BATCHES:-0}"
 DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-6}"
 DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-1800}"
 RETRY_SLEEP="${RETRY_SLEEP:-30}"
+SEARCH_RETRIES="${SEARCH_RETRIES:-12}"
+SEARCH_TIMEOUT="${SEARCH_TIMEOUT:-180}"
+SEARCH_RETRY_BASE_SLEEP="${SEARCH_RETRY_BASE_SLEEP:-60}"
 
 BBOX_WEST="${BBOX_WEST:--85.0}"
 BBOX_EAST="${BBOX_EAST:--79.9}"
@@ -35,7 +38,10 @@ if [ "${RUN_SEARCH}" = "1" ]; then
     --bbox-west "${BBOX_WEST}" \
     --bbox-east "${BBOX_EAST}" \
     --bbox-south "${BBOX_SOUTH}" \
-    --bbox-north "${BBOX_NORTH}"
+    --bbox-north "${BBOX_NORTH}" \
+    --timeout "${SEARCH_TIMEOUT}" \
+    --retries "${SEARCH_RETRIES}" \
+    --retry-base-sleep "${SEARCH_RETRY_BASE_SLEEP}"
   python3 pair_products.py
   echo
 fi
