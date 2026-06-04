@@ -24,10 +24,10 @@ DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-6}"
 DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-1800}"
 RETRY_SLEEP="${RETRY_SLEEP:-30}"
 
-BBOX_WEST="-83.2"
-BBOX_EAST="-79.9"
-BBOX_SOUTH="24.4"
-BBOX_NORTH="27.2"
+BBOX_WEST="${BBOX_WEST:--85.0}"
+BBOX_EAST="${BBOX_EAST:--79.9}"
+BBOX_SOUTH="${BBOX_SOUTH:-23.8}"
+BBOX_NORTH="${BBOX_NORTH:-28.5}"
 
 if [ "${RUN_SEARCH}" = "1" ]; then
   echo "Regenerating Copernicus catalogue for CRCP bbox..."
@@ -40,8 +40,10 @@ if [ "${RUN_SEARCH}" = "1" ]; then
   echo
 fi
 
+export BBOX_WEST BBOX_EAST BBOX_SOUTH BBOX_NORTH
 python3 - <<'PY'
 import csv
+import os
 from pathlib import Path
 
 catalogue = Path("granite_data/catalogue.csv")
@@ -59,10 +61,10 @@ if not first:
     raise SystemExit("granite_data/catalogue.csv is empty.")
 
 needed = {
-    "bbox_west": "-83.2",
-    "bbox_south": "24.4",
-    "bbox_east": "-79.9",
-    "bbox_north": "27.2",
+    "bbox_west": os.environ["BBOX_WEST"],
+    "bbox_south": os.environ["BBOX_SOUTH"],
+    "bbox_east": os.environ["BBOX_EAST"],
+    "bbox_north": os.environ["BBOX_NORTH"],
 }
 for key, expected in needed.items():
     observed = str(first.get(key, ""))
@@ -129,13 +131,16 @@ while [ "${START}" -lt "${RUN_STOP}" ]; do
   echo "Batch OLCI $((START + 1))-${END} of ${TOTAL_OLCI}"
   echo "============================================================"
 
+  echo "Starting download command for OLCI offset ${START}, batch size ${BATCH_SIZE}..."
   python3 download_products.py \
     --olci-start "${START}" \
     --limit-olci-pairs "${BATCH_SIZE}" \
     --download-retries "${DOWNLOAD_RETRIES}" \
     --retry-sleep "${RETRY_SLEEP}" \
     --timeout "${DOWNLOAD_TIMEOUT}"
+  echo "Download command finished for OLCI offset ${START}."
 
+  echo "Starting extraction command for OLCI offset ${START}, batch size ${BATCH_SIZE}..."
   python3 extract_tiles.py \
     --olci-start "${START}" \
     --limit "${BATCH_SIZE}" \
@@ -144,6 +149,7 @@ while [ "${START}" -lt "${RUN_STOP}" ]; do
     --bbox-south "${BBOX_SOUTH}" \
     --bbox-north "${BBOX_NORTH}" \
     --min-valid "${MIN_VALID}"
+  echo "Extraction command finished for OLCI offset ${START}."
 
   START="${END}"
   BATCHES_DONE=$((BATCHES_DONE + 1))
