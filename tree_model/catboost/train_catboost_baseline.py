@@ -55,7 +55,7 @@ def main() -> None:
         raise SystemExit(f"No rows found in {args.input_csv}")
 
     add_derived_columns(rows)
-    rows = filter_rows(rows, args.min_valid_fraction)
+    rows = filter_rows(rows, args.valid_column, args.min_valid_fraction)
     if args.limit_rows:
         rows = rows[: args.limit_rows]
     if not rows:
@@ -66,6 +66,7 @@ def main() -> None:
         rows,
         target_cols,
         args.feature_mode,
+        args.grid_size,
         args.include_time_features,
         args.include_location_features,
     )
@@ -77,6 +78,8 @@ def main() -> None:
 
     print(f"Rows after filtering: {len(rows):,}")
     print(f"Feature mode: {args.feature_mode}")
+    print(f"Grid size: {args.grid_size}")
+    print(f"Valid filter: {args.valid_column} >= {args.min_valid_fraction:g}")
     print(f"Include time features: {args.include_time_features}")
     print(f"Include location features: {args.include_location_features}")
     print(f"Train/val/test rows: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
@@ -139,11 +142,11 @@ def add_derived_columns(rows: list[dict[str, str]]) -> None:
             row.setdefault("fish_dayofyear", str(fish_time.timetuple().tm_yday))
 
 
-def filter_rows(rows: list[dict[str, str]], min_valid_fraction: float) -> list[dict[str, str]]:
+def filter_rows(rows: list[dict[str, str]], valid_column: str, min_valid_fraction: float) -> list[dict[str, str]]:
     kept = []
     for row in rows:
         try:
-            valid_fraction = float(row.get("valid_fraction_5x5", "0") or 0)
+            valid_fraction = float(row.get(valid_column, "0") or 0)
         except ValueError:
             valid_fraction = 0.0
         if valid_fraction < min_valid_fraction:
@@ -166,6 +169,7 @@ def infer_feature_columns(
     rows: list[dict[str, str]],
     target_cols: list[str],
     feature_mode: str,
+    grid_size: str,
     include_time_features: bool,
     include_location_features: bool,
 ) -> list[str]:
@@ -175,7 +179,7 @@ def infer_feature_columns(
     for col in sample:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if include_feature(col, feature_mode, include_time_features, include_location_features):
+        if include_feature(col, feature_mode, grid_size, include_time_features, include_location_features):
             cols.append(col)
     if not cols:
         raise SystemExit(
@@ -188,6 +192,7 @@ def infer_feature_columns(
 def include_feature(
     col: str,
     feature_mode: str,
+    grid_size: str,
     include_time_features: bool,
     include_location_features: bool,
 ) -> bool:
@@ -198,7 +203,7 @@ def include_feature(
     if feature_mode == "covariates_only":
         return False
     if feature_mode == "full":
-        return reflectance_mean_feature(col) or col in {
+        return reflectance_mean_feature(col, grid_size) or col in {
             "fish_year",
             "fish_month",
             "fish_dayofyear",
@@ -224,8 +229,10 @@ def include_feature(
     raise ValueError(feature_mode)
 
 
-def reflectance_mean_feature(col: str) -> bool:
-    return col.endswith("_mean_1x1") or col.endswith("_mean_3x3") or col.endswith("_mean_5x5")
+def reflectance_mean_feature(col: str, grid_size: str) -> bool:
+    if grid_size == "all":
+        return col.endswith("_mean_1x1") or col.endswith("_mean_3x3") or col.endswith("_mean_5x5")
+    return col.endswith(f"_mean_{grid_size}")
 
 
 def split_by_year(
@@ -482,6 +489,12 @@ def parse_args() -> argparse.Namespace:
         default="full",
     )
     parser.add_argument(
+        "--grid-size",
+        choices=["1x1", "3x3", "5x5", "all"],
+        default="5x5",
+        help="Reflectance mean grid to use for full satellite features.",
+    )
+    parser.add_argument(
         "--include-time-features",
         action="store_true",
         help="Add fish_year and fish_dayofyear.",
@@ -491,6 +504,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Add fish_lat and fish_lon.",
     )
+    parser.add_argument("--valid-column", default="valid_fraction_5x5")
     parser.add_argument("--min-valid-fraction", type=float, default=0.8)
     parser.add_argument("--val-year", type=int, default=2022)
     parser.add_argument("--test-year", type=int, default=2023)
