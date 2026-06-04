@@ -3,8 +3,8 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=48:00:00
-#SBATCH --output=crcp_tiles_%j.out
-#SBATCH --error=crcp_tiles_%j.err
+#SBATCH --output=logs/crcp_tiles_%j.out
+#SBATCH --error=logs/crcp_tiles_%j.err
 
 set -euo pipefail
 
