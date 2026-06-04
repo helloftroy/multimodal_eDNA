@@ -69,6 +69,9 @@ def main() -> None:
         args.grid_size,
         args.include_time_features,
         args.include_location_features,
+        args.include_product_features,
+        args.include_quality_features,
+        args.include_gear,
     )
     cat_features = [col for col in CAT_FEATURES if col in feature_cols]
 
@@ -82,6 +85,9 @@ def main() -> None:
     print(f"Valid filter: {args.valid_column} >= {args.min_valid_fraction:g}")
     print(f"Include time features: {args.include_time_features}")
     print(f"Include location features: {args.include_location_features}")
+    print(f"Include product features: {args.include_product_features}")
+    print(f"Include quality features: {args.include_quality_features}")
+    print(f"Include gear: {args.include_gear}")
     print(f"Train/val/test rows: {len(train_rows):,}/{len(val_rows):,}/{len(test_rows):,}")
     print(f"Feature columns: {len(feature_cols):,}")
     print(f"Categorical features: {cat_features}")
@@ -172,6 +178,9 @@ def infer_feature_columns(
     grid_size: str,
     include_time_features: bool,
     include_location_features: bool,
+    include_product_features: bool,
+    include_quality_features: bool,
+    include_gear: bool,
 ) -> list[str]:
     sample = rows[0]
     target_set = set(target_cols) | set(ALL_TARGETS)
@@ -179,7 +188,16 @@ def infer_feature_columns(
     for col in sample:
         if col in DROP_COLUMNS or col in target_set:
             continue
-        if include_feature(col, feature_mode, grid_size, include_time_features, include_location_features):
+        if include_feature(
+            col,
+            feature_mode,
+            grid_size,
+            include_time_features,
+            include_location_features,
+            include_product_features,
+            include_quality_features,
+            include_gear,
+        ):
             cols.append(col)
     if not cols:
         raise SystemExit(
@@ -195,37 +213,31 @@ def include_feature(
     grid_size: str,
     include_time_features: bool,
     include_location_features: bool,
+    include_product_features: bool,
+    include_quality_features: bool,
+    include_gear: bool,
 ) -> bool:
-    if include_time_features and col in {"fish_year", "fish_dayofyear"}:
+    if include_time_features and col in {"fish_year", "fish_month", "fish_dayofyear"}:
         return True
     if include_location_features and col in {"fish_lat", "fish_lon"}:
+        return True
+    if include_product_features and col in {
+        "product_time_gap_days",
+        "product_before_fish",
+        "product_dayofyear",
+        "nearest_pixel_distance_km",
+        "nearest_pixel_lat",
+        "nearest_pixel_lon",
+    }:
+        return True
+    if include_quality_features and grid_quality_feature(col, grid_size):
+        return True
+    if include_gear and col == "gear":
         return True
     if feature_mode == "covariates_only":
         return False
     if feature_mode == "full":
-        return reflectance_mean_feature(col, grid_size) or col in {
-            "fish_year",
-            "fish_month",
-            "fish_dayofyear",
-            "fish_lat",
-            "fish_lon",
-            "gear",
-            "product_time_gap_days",
-            "product_before_fish",
-            "nearest_pixel_distance_km",
-            "nearest_pixel_lat",
-            "nearest_pixel_lon",
-            "window_rows_1x1",
-            "window_cols_1x1",
-            "valid_fraction_1x1",
-            "window_rows_3x3",
-            "window_cols_3x3",
-            "valid_fraction_3x3",
-            "window_rows_5x5",
-            "window_cols_5x5",
-            "valid_fraction_5x5",
-            "product_dayofyear",
-        }
+        return reflectance_mean_feature(col, grid_size)
     raise ValueError(feature_mode)
 
 
@@ -233,6 +245,15 @@ def reflectance_mean_feature(col: str, grid_size: str) -> bool:
     if grid_size == "all":
         return col.endswith("_mean_1x1") or col.endswith("_mean_3x3") or col.endswith("_mean_5x5")
     return col.endswith(f"_mean_{grid_size}")
+
+
+def grid_quality_feature(col: str, grid_size: str) -> bool:
+    if grid_size == "all":
+        return any(
+            col in {f"window_rows_{size}", f"window_cols_{size}", f"valid_fraction_{size}"}
+            for size in ("1x1", "3x3", "5x5")
+        )
+    return col in {f"window_rows_{grid_size}", f"window_cols_{grid_size}", f"valid_fraction_{grid_size}"}
 
 
 def split_by_year(
@@ -503,6 +524,21 @@ def parse_args() -> argparse.Namespace:
         "--include-location-features",
         action="store_true",
         help="Add fish_lat and fish_lon.",
+    )
+    parser.add_argument(
+        "--include-product-features",
+        action="store_true",
+        help="Add satellite timing and nearest-pixel metadata.",
+    )
+    parser.add_argument(
+        "--include-quality-features",
+        action="store_true",
+        help="Add window size and valid-fraction columns for the selected grid.",
+    )
+    parser.add_argument(
+        "--include-gear",
+        action="store_true",
+        help="Add FWC gear as a categorical feature.",
     )
     parser.add_argument("--valid-column", default="valid_fraction_5x5")
     parser.add_argument("--min-valid-fraction", type=float, default=0.8)
