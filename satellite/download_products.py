@@ -105,7 +105,8 @@ def download_with_retries(
                 else:
                     print(
                         f"  requesting fresh CDSE token "
-                        f"(timeout={os.getenv('CDSE_TOKEN_TIMEOUT', '300')}s)",
+                        f"(method={os.getenv('CDSE_TOKEN_METHOD', 'urllib')}, "
+                        f"timeout={os.getenv('CDSE_TOKEN_TIMEOUT', '300')}s)",
                         flush=True,
                     )
                     try:

@@ -16,6 +16,7 @@ import json
 import os
 import socket
 import ssl
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,6 +55,16 @@ def get_cdse_token(
         form["totp"] = totp
 
     timeout = float(os.getenv("CDSE_TOKEN_TIMEOUT", str(DEFAULT_TOKEN_TIMEOUT)))
+    method = os.getenv("CDSE_TOKEN_METHOD", "urllib").lower()
+    if method == "curl":
+        return get_cdse_token_curl(form, timeout)
+    if method not in {"urllib", "python"}:
+        raise ValueError("CDSE_TOKEN_METHOD must be 'urllib' or 'curl'.")
+
+    return get_cdse_token_urllib(form, timeout)
+
+
+def get_cdse_token_urllib(form: dict[str, str], timeout: float) -> dict[str, Any]:
     data = urllib.parse.urlencode(form).encode("utf-8")
     request = urllib.request.Request(
         CDSE_TOKEN_URL,
@@ -72,6 +83,45 @@ def get_cdse_token(
             f"CDSE token request failed before download. Could not reach {CDSE_TOKEN_URL} "
             f"within CDSE_TOKEN_TIMEOUT={timeout:g}s: {exc}"
         ) from exc
+
+
+def get_cdse_token_curl(form: dict[str, str], timeout: float) -> dict[str, Any]:
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    connect_timeout = min(60.0, max(10.0, timeout / 4.0))
+    cmd = [
+        "curl",
+        "-sS",
+        "--fail",
+        "--show-error",
+        "--connect-timeout",
+        f"{connect_timeout:g}",
+        "--max-time",
+        f"{timeout:g}",
+        "-H",
+        "Content-Type: application/x-www-form-urlencoded",
+        "--data-binary",
+        "@-",
+        CDSE_TOKEN_URL,
+    ]
+    try:
+        result = subprocess.run(
+            cmd,
+            input=data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("CDSE_TOKEN_METHOD=curl requested, but curl is not available.") from exc
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"CDSE token curl request failed: {stderr}") from exc
+
+    try:
+        return json.loads(result.stdout.decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        body = result.stdout.decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"CDSE token curl response was not JSON: {body}") from exc
 
 
 def env_access_token() -> str | None:
