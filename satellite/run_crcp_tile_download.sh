@@ -18,6 +18,7 @@ BATCH_SIZE="${BATCH_SIZE:-1}"
 MIN_VALID="${MIN_VALID:-0.8}"
 RUN_SEARCH="${RUN_SEARCH:-0}"
 START_OLCI="${START_OLCI:-0}"
+STOP_OLCI="${STOP_OLCI:-0}"
 MAX_BATCHES="${MAX_BATCHES:-0}"
 DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-6}"
 DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-1800}"
@@ -93,9 +94,13 @@ echo "CRCP satellite tiling run"
 echo "  OLCI pairs to process: ${TOTAL_OLCI}"
 echo "  Batch size: ${BATCH_SIZE}"
 echo "  Start OLCI offset: ${START_OLCI}"
+if [ "${STOP_OLCI}" != "0" ]; then
+  echo "  Stop OLCI offset: ${STOP_OLCI}"
+fi
 if [ "${MAX_BATCHES}" != "0" ]; then
   echo "  Max batches this run: ${MAX_BATCHES}"
 fi
+echo "  Loop env: BATCH_SIZE=${BATCH_SIZE}, START_OLCI=${START_OLCI}, STOP_OLCI=${STOP_OLCI}, MAX_BATCHES=${MAX_BATCHES}"
 echo "  BBox: lon ${BBOX_WEST} to ${BBOX_EAST}, lat ${BBOX_SOUTH} to ${BBOX_NORTH}"
 echo "  Min valid ocean fraction: ${MIN_VALID}"
 echo "  Download retries: ${DOWNLOAD_RETRIES}"
@@ -104,15 +109,20 @@ echo
 
 BATCHES_DONE=0
 START="${START_OLCI}"
-while [ "${START}" -lt "${TOTAL_OLCI}" ]; do
+RUN_STOP="${TOTAL_OLCI}"
+if [ "${STOP_OLCI}" != "0" ] && [ "${STOP_OLCI}" -lt "${RUN_STOP}" ]; then
+  RUN_STOP="${STOP_OLCI}"
+fi
+
+while [ "${START}" -lt "${RUN_STOP}" ]; do
   if [ "${MAX_BATCHES}" != "0" ] && [ "${BATCHES_DONE}" -ge "${MAX_BATCHES}" ]; then
     echo "Reached MAX_BATCHES=${MAX_BATCHES}; stopping early."
     break
   fi
 
   END=$((START + BATCH_SIZE))
-  if [ "${END}" -gt "${TOTAL_OLCI}" ]; then
-    END="${TOTAL_OLCI}"
+  if [ "${END}" -gt "${RUN_STOP}" ]; then
+    END="${RUN_STOP}"
   fi
 
   echo "============================================================"
@@ -138,6 +148,7 @@ while [ "${START}" -lt "${TOTAL_OLCI}" ]; do
   START="${END}"
   BATCHES_DONE=$((BATCHES_DONE + 1))
   echo "Completed ${START}/${TOTAL_OLCI} OLCI pairs; $((TOTAL_OLCI - START)) to go."
+  echo "Next START=${START}; RUN_STOP=${RUN_STOP}; batches completed this run=${BATCHES_DONE}."
   echo
 done
 
