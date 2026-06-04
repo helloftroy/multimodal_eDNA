@@ -5,6 +5,7 @@ __pycache__/
 # Local credentials and environment files
 .env
 *.token
+satellite/cdse_credentials.sh
 
 # Large generated satellite data products
 satellite/granite_data/products/

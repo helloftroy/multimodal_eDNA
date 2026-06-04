@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -48,7 +49,7 @@ def main() -> None:
         print("Nothing to download.")
         return
 
-    token = get_access_token()
+    token = None
     log_rows: list[dict] = []
 
     for i, row in enumerate(to_download, start=1):
@@ -59,16 +60,14 @@ def main() -> None:
             f"{row['product_name']}",
             flush=True,
         )
-        try:
-            download_product(row["product_id"], dest, token)
+        ok, token, error = download_with_retries(row["product_id"], dest, token, args)
+        if ok:
             size_mb = dest.stat().st_size / 1_048_576
             print(f"  saved ({size_mb:.1f} MB)")
             log_rows.append({**row, "status": "ok", "error": ""})
-        except Exception as exc:
-            print(f"  FAILED: {exc}")
-            log_rows.append({**row, "status": "error", "error": str(exc)})
-            if dest.exists() and dest.stat().st_size == 0:
-                dest.unlink()
+        else:
+            print(f"  FAILED: {error}")
+            log_rows.append({**row, "status": "error", "error": error})
 
     append_log(log_rows)
     ok = sum(1 for r in log_rows if r["status"] == "ok")
@@ -86,6 +85,31 @@ def download_product(product_id: str, dest: Path, token: str) -> None:
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
+
+
+def download_with_retries(
+    product_id: str,
+    dest: Path,
+    token: str | None,
+    args: argparse.Namespace,
+) -> tuple[bool, str | None, str]:
+    error = ""
+    for attempt in range(1, args.download_retries + 1):
+        try:
+            if token is None or attempt > 1:
+                token = get_access_token()
+                print("  acquired fresh CDSE token")
+            download_product(product_id, dest, token)
+            return True, token, ""
+        except Exception as exc:
+            error = str(exc)
+            print(f"  download attempt {attempt}/{args.download_retries} failed: {error}")
+            token = None
+            if dest.exists():
+                dest.unlink()
+            if attempt < args.download_retries:
+                time.sleep(args.retry_sleep)
+    return False, token, error
 
 
 def read_catalogue(
@@ -164,6 +188,8 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="Zero-based OLCI pair offset for batched download/extract runs.",
     )
+    p.add_argument("--download-retries", type=int, default=4)
+    p.add_argument("--retry-sleep", type=float, default=10.0)
     return p.parse_args()
 
 

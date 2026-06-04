@@ -3,8 +3,8 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=48:00:00
-#SBATCH --output=logs/crcp_tiles_%j.out
-#SBATCH --error=logs/crcp_tiles_%j.err
+#SBATCH --output=crcp_tiles_%j.out
+#SBATCH --error=crcp_tiles_%j.err
 
 set -euo pipefail
 
@@ -17,6 +17,18 @@ echo "Host: $(hostname)"
 echo "Working directory: $(pwd)"
 echo "Python: $(command -v python3)"
 python3 --version
+
+if [ -f cdse_credentials.sh ]; then
+  # Local, gitignored file with CDSE_USERNAME/CDSE_PASSWORD exports.
+  # Create it once on HPC from cdse_credentials.sh.example.
+  source cdse_credentials.sh
+fi
+
+: "${CDSE_USERNAME:?Set CDSE_USERNAME before submitting this job.}"
+: "${CDSE_PASSWORD:?Set CDSE_PASSWORD before submitting this job.}"
+export CDSE_USERNAME
+export CDSE_PASSWORD
+export CDSE_SSL_NO_VERIFY="${CDSE_SSL_NO_VERIFY:-0}"
 
 # Defaults can be overridden at submit time:
 #   sbatch --export=ALL,BATCH_SIZE=2,MAX_BATCHES=10 run_crcp_tile_download.sbatch
