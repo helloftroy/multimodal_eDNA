@@ -8,9 +8,6 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")"
-mkdir -p logs
-
 # If your cluster requires modules/conda, uncomment and edit these lines:
 # module load anaconda
 # conda activate granite_sat

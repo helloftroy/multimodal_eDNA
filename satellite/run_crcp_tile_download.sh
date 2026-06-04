@@ -25,8 +25,6 @@ BBOX_EAST="-79.9"
 BBOX_SOUTH="24.4"
 BBOX_NORTH="27.2"
 
-mkdir -p granite_data/products granite_data/tiles logs
-
 if [ "${RUN_SEARCH}" = "1" ]; then
   echo "Regenerating Copernicus catalogue for CRCP bbox..."
   python3 search_products.py \
