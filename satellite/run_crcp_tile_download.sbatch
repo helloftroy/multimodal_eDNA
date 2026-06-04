@@ -30,6 +30,7 @@ export CDSE_USERNAME
 export CDSE_PASSWORD
 export CDSE_SSL_NO_VERIFY="${CDSE_SSL_NO_VERIFY:-0}"
 export CDSE_TOKEN_TIMEOUT="${CDSE_TOKEN_TIMEOUT:-600}"
+export CDSE_CONNECT_TIMEOUT="${CDSE_CONNECT_TIMEOUT:-300}"
 export CDSE_TOKEN_METHOD="${CDSE_TOKEN_METHOD:-curl}"
 
 # Defaults can be overridden at submit time:

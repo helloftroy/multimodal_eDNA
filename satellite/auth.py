@@ -87,7 +87,7 @@ def get_cdse_token_urllib(form: dict[str, str], timeout: float) -> dict[str, Any
 
 def get_cdse_token_curl(form: dict[str, str], timeout: float) -> dict[str, Any]:
     data = urllib.parse.urlencode(form).encode("utf-8")
-    connect_timeout = min(60.0, max(10.0, timeout / 4.0))
+    connect_timeout = float(os.getenv("CDSE_CONNECT_TIMEOUT", str(min(timeout, 300.0))))
     cmd = [
         "curl",
         "-sS",
