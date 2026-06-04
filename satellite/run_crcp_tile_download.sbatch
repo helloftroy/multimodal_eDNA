@@ -37,6 +37,9 @@ export MIN_VALID="${MIN_VALID:-0.8}"
 export RUN_SEARCH="${RUN_SEARCH:-0}"
 export START_OLCI="${START_OLCI:-0}"
 export MAX_BATCHES="${MAX_BATCHES:-0}"
+export DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-6}"
+export DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-1800}"
+export RETRY_SLEEP="${RETRY_SLEEP:-30}"
 
 ./run_crcp_tile_download.sh
 

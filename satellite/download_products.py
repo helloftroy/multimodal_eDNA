@@ -74,11 +74,11 @@ def main() -> None:
     print(f"\n{ok}/{len(log_rows)} downloaded successfully. Log: {LOG_CSV}")
 
 
-def download_product(product_id: str, dest: Path, token: str) -> None:
+def download_product(product_id: str, dest: Path, token: str, timeout: float) -> None:
     url = f"{DOWNLOAD_BASE_URL}({product_id})/$value"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
-        with urllib.request.urlopen(req, timeout=300, context=ssl_context()) as resp, \
+        with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp, \
                 dest.open("wb") as out:
             while chunk := resp.read(1024 * 1024):
                 out.write(chunk)
@@ -99,7 +99,7 @@ def download_with_retries(
             if token is None or attempt > 1:
                 token = get_access_token()
                 print("  acquired fresh CDSE token")
-            download_product(product_id, dest, token)
+            download_product(product_id, dest, token, args.timeout)
             return True, token, ""
         except Exception as exc:
             error = str(exc)
@@ -190,6 +190,12 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--download-retries", type=int, default=4)
     p.add_argument("--retry-sleep", type=float, default=10.0)
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=1800.0,
+        help="Socket timeout per CDSE download attempt, in seconds.",
+    )
     return p.parse_args()
 
 

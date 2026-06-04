@@ -19,6 +19,9 @@ MIN_VALID="${MIN_VALID:-0.8}"
 RUN_SEARCH="${RUN_SEARCH:-0}"
 START_OLCI="${START_OLCI:-0}"
 MAX_BATCHES="${MAX_BATCHES:-0}"
+DOWNLOAD_RETRIES="${DOWNLOAD_RETRIES:-6}"
+DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-1800}"
+RETRY_SLEEP="${RETRY_SLEEP:-30}"
 
 BBOX_WEST="-83.2"
 BBOX_EAST="-79.9"
@@ -95,6 +98,8 @@ if [ "${MAX_BATCHES}" != "0" ]; then
 fi
 echo "  BBox: lon ${BBOX_WEST} to ${BBOX_EAST}, lat ${BBOX_SOUTH} to ${BBOX_NORTH}"
 echo "  Min valid ocean fraction: ${MIN_VALID}"
+echo "  Download retries: ${DOWNLOAD_RETRIES}"
+echo "  Download timeout seconds: ${DOWNLOAD_TIMEOUT}"
 echo
 
 BATCHES_DONE=0
@@ -116,7 +121,10 @@ while [ "${START}" -lt "${TOTAL_OLCI}" ]; do
 
   python3 download_products.py \
     --olci-start "${START}" \
-    --limit-olci-pairs "${BATCH_SIZE}"
+    --limit-olci-pairs "${BATCH_SIZE}" \
+    --download-retries "${DOWNLOAD_RETRIES}" \
+    --retry-sleep "${RETRY_SLEEP}" \
+    --timeout "${DOWNLOAD_TIMEOUT}"
 
   python3 extract_tiles.py \
     --olci-start "${START}" \
