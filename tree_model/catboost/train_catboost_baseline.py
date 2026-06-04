@@ -96,9 +96,10 @@ def main() -> None:
 
     all_metrics = {}
     summary_rows = []
+    shap_rows = []
     for target in target_cols:
         print(f"\n=== Training target: {target} ===")
-        model, metrics = train_one_target(
+        model, metrics, target_shap_rows = train_one_target(
             cb,
             target,
             train_rows,
@@ -111,6 +112,7 @@ def main() -> None:
         )
         all_metrics[target] = metrics
         summary_rows.append(summary_row(target, len(train_rows), len(val_rows), len(test_rows), metrics))
+        shap_rows.extend(target_shap_rows)
         model.save_model(run_dir / f"{target}.cbm")
 
     with (run_dir / "metrics.json").open("w") as f:
@@ -118,6 +120,9 @@ def main() -> None:
     if summary_rows:
         print_summary_table(summary_rows, args.target_mode)
         save_summary_table(summary_rows, run_dir / "summary.csv")
+    if shap_rows:
+        print_shap_table(shap_rows)
+        save_shap_table(shap_rows, run_dir / "shap_summary.csv")
     print(f"\nSaved metrics: {run_dir / 'metrics.json'}")
 
 
@@ -323,8 +328,15 @@ def train_one_target(
         metrics["test"] = evaluate_model(model, test_pool, is_classifier)
 
     save_feature_importance(model, feature_cols, run_dir / f"{target}_feature_importance.csv")
+    shap_rows = top_shap_rows(
+        model,
+        val_pool,
+        target,
+        feature_cols,
+        args.shap_top_n,
+    )
     print(json.dumps(metrics, indent=2))
-    return model, metrics
+    return model, metrics, shap_rows
 
 
 def make_pool(cb, rows: list[dict[str, str]], feature_cols: list[str], target: str, cat_features: list[str]):
@@ -379,6 +391,38 @@ def save_feature_importance(model, feature_cols: list[str], path: Path) -> None:
         writer = csv.writer(f)
         writer.writerow(["feature", "importance"])
         writer.writerows(rows)
+
+
+def top_shap_rows(
+    model,
+    pool,
+    target: str,
+    feature_cols: list[str],
+    top_n: int,
+) -> list[dict[str, object]]:
+    if top_n <= 0 or pool.num_row() == 0:
+        return []
+
+    import numpy as np
+
+    shap_values = np.asarray(model.get_feature_importance(data=pool, type="ShapValues"))
+    if shap_values.ndim == 3:
+        # Multiclass-shaped output: average over classes, then drop expected-value column.
+        shap_values = shap_values[:, :, :-1].mean(axis=1)
+    else:
+        shap_values = shap_values[:, :-1]
+
+    mean_abs = np.nanmean(np.abs(shap_values), axis=0)
+    order = np.argsort(mean_abs)[::-1][:top_n]
+    rows = []
+    for rank, idx in enumerate(order, start=1):
+        rows.append({
+            "target": target,
+            "rank": rank,
+            "feature": feature_cols[int(idx)],
+            "mean_abs_shap": float(mean_abs[int(idx)]),
+        })
+    return rows
 
 
 def summary_row(
@@ -473,6 +517,34 @@ def save_summary_table(rows: list[dict[str, object]], path: Path) -> None:
         writer.writerows(rows)
 
 
+def print_shap_table(rows: list[dict[str, object]]) -> None:
+    columns = ["target", "rank", "feature", "mean_abs_shap"]
+    labels = {
+        "target": "target",
+        "rank": "rank",
+        "feature": "feature",
+        "mean_abs_shap": "mean_abs_shap",
+    }
+    rendered = [{col: format_summary_value(row.get(col)) for col in columns} for row in rows]
+    widths = {
+        col: max(len(labels[col]), *(len(row[col]) for row in rendered))
+        for col in columns
+    }
+    print("\n=== Top SHAP Features ===")
+    print("  ".join(labels[col].ljust(widths[col]) for col in columns))
+    print("  ".join("-" * widths[col] for col in columns))
+    for row in rendered:
+        print("  ".join(row[col].ljust(widths[col]) for col in columns))
+
+
+def save_shap_table(rows: list[dict[str, object]], path: Path) -> None:
+    fieldnames = ["target", "rank", "feature", "mean_abs_shap"]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def format_summary_value(value) -> str:
     if value is None:
         return ""
@@ -551,6 +623,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--verbose-every", type=int, default=50)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--limit-rows", type=int)
+    parser.add_argument(
+        "--shap-top-n",
+        type=int,
+        default=3,
+        help="Print/save the top N mean absolute SHAP features per target. Use 0 to skip.",
+    )
     return parser.parse_args()
 
 
