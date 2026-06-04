@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=crcp_tiles
+#SBATCH --partition=service
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=48:00:00
