@@ -10,7 +10,8 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+REPO_DIR="${REPO_DIR:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
+cd "${REPO_DIR}"
 
 echo "Job started: $(date)"
 echo "Host: $(hostname)"
