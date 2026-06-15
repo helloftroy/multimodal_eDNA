@@ -10,16 +10,13 @@
 
 set -euo pipefail
 
-REPO_DIR="${REPO_DIR:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
-cd "${REPO_DIR}"
-
 echo "Job started: $(date)"
 echo "Host: $(hostname)"
 echo "Working directory: $(pwd)"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-MANIFEST_CSV="${MANIFEST_CSV:-fish/gf_maxn_top10_granite_manifest.csv}"
-OUT_DIR="${OUT_DIR:-fish/model_runs/granite_gf_top10_head}"
+MANIFEST_CSV="${MANIFEST_CSV:-gf_maxn_top10_granite_manifest.csv}"
+OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_head}"
 EPOCHS="${EPOCHS:-20}"
 BATCH_SIZE="${BATCH_SIZE:-16}"
 NUM_WORKERS="${NUM_WORKERS:-4}"
@@ -36,7 +33,7 @@ echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
-"${PYTHON_BIN}" fish/train_granite_fish_head.py \
+"${PYTHON_BIN}" train_granite_fish_head.py \
   --manifest-csv "${MANIFEST_CSV}" \
   --out-dir "${OUT_DIR}" \
   --model-name "${MODEL_NAME}" \

@@ -9,16 +9,13 @@
 
 set -euo pipefail
 
-REPO_DIR="${REPO_DIR:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
-cd "${REPO_DIR}"
-
 echo "Job started: $(date)"
 echo "Host: $(hostname)"
 echo "Working directory: $(pwd)"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-FISH_CSV="${FISH_CSV:-fish/GF_maxn_1624_061226.csv}"
-MANIFEST_CSV="${MANIFEST_CSV:-fish/gf_maxn_top10_granite_manifest.csv}"
+FISH_CSV="${FISH_CSV:-GF_maxn_1624_061226.csv}"
+MANIFEST_CSV="${MANIFEST_CSV:-gf_maxn_top10_granite_manifest.csv}"
 TOP_N_SPECIES="${TOP_N_SPECIES:-10}"
 MAX_DAYS="${MAX_DAYS:-3}"
 MAX_KM="${MAX_KM:-15}"
@@ -26,10 +23,10 @@ TILE_PROGRESS_EVERY="${TILE_PROGRESS_EVERY:-100000}"
 
 TILE_DIR_ARGS=()
 for dir in \
-  "satellite/granite_data/tiles" \
-  "satellite/granite_data/tiles 2" \
-  "satellite/granite_data/tiles 3" \
-  "satellite/granite_data/tiles 4"
+  "../satellite/granite_data/tiles" \
+  "../satellite/granite_data/tiles 2" \
+  "../satellite/granite_data/tiles 3" \
+  "../satellite/granite_data/tiles 4"
 do
   if [ -d "$dir" ]; then
     TILE_DIR_ARGS+=(--tiles-dir "$dir")
@@ -47,7 +44,7 @@ echo "Max days: ${MAX_DAYS}"
 echo "Max km: ${MAX_KM}"
 echo "Tile directory args: ${TILE_DIR_ARGS[*]}"
 
-"${PYTHON_BIN}" fish/train_granite_fish_head.py \
+"${PYTHON_BIN}" train_granite_fish_head.py \
   --fish-csv "${FISH_CSV}" \
   --dataset-type gf_maxn \
   "${TILE_DIR_ARGS[@]}" \
