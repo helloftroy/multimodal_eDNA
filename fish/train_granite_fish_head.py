@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
 """Fine-tune a fish abundance head on top of Granite Geospatial Ocean.
 
-Expected input is a manifest made by make_crcp_fish_tile_manifest.py. Each row
-points to one Granite-ready .npz tile from satellite/extract_tiles.py and has
-three CRCP abundance targets:
+The safest input is a manifest with one row per fish event and a ``tile_path``
+column pointing to a Granite-ready .npz tile from satellite/extract_tiles.py.
+The script can also build that matched table at startup from supported raw fish
+CSVs, including the Gulf Florida wide MAXN table:
 
-  masked_goby, bluehead, bicolor_damselfish
+  fish/GF_maxn_1624_061226.csv
 
-Targets are trained in log1p abundance space. Predictions saved by this script
-are also in log1p space unless converted after inference.
+Raw fish CSV mode matches each fish event to the nearest satellite tile within
+the requested time/distance window. Targets are trained in log1p abundance space
+by default. Predictions saved by this script are also in transformed space unless
+converted after inference.
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import csv
 import math
 import random
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,17 +30,21 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset, random_split
 
-try:
-    from transformers import AutoModel
-except ImportError as exc:
-    raise SystemExit(
-        "transformers is required. Install on HPC with something like:\n"
-        "  pip install torch transformers accelerate\n"
-    ) from exc
-
-
 MODEL_NAME = "ibm-granite/granite-geospatial-ocean"
-TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
+DEFAULT_TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "crcp_top3_fish_tile_manifest.csv"
+DEFAULT_TILES_DIRS = [
+    Path(__file__).resolve().parents[1] / "satellite" / "granite_data" / "tiles",
+    Path(__file__).resolve().parents[1] / "satellite" / "granite_data" / "tiles 2",
+    Path(__file__).resolve().parents[1] / "satellite" / "granite_data" / "tiles 3",
+    Path(__file__).resolve().parents[1] / "satellite" / "granite_data" / "tiles 4",
+]
+GF_METADATA_COLUMNS = {"LAB", "REFERENCE", "YEAR", "MONTH", "LAT_DD", "LON_DD"}
+CRCP_DEFAULT_SPECIES = [
+    ("Coryphopterus personatus", "masked_goby"),
+    ("Thalassoma bifasciatum", "bluehead"),
+    ("Stegastes partitus", "bicolor_damselfish"),
+]
 
 
 @dataclass
@@ -44,15 +53,41 @@ class Batch:
     targets: torch.Tensor
 
 
+@dataclass(frozen=True)
+class Tile:
+    path: Path
+    date: datetime
+    lat: float
+    lon: float
+
+
+@dataclass
+class FishEvent:
+    event_id: str
+    time: datetime
+    lat: float
+    lon: float
+    targets: dict[str, float]
+    metadata: dict[str, str]
+
+
 class FishTileDataset(Dataset):
-    def __init__(self, manifest_csv: Path) -> None:
-        self.rows = []
-        with manifest_csv.open(newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                self.rows.append(row)
+    def __init__(
+        self,
+        rows: list[dict[str, str]],
+        target_columns: list[str],
+        target_transform: str,
+        nan_fill_value: float,
+    ) -> None:
+        self.rows = rows
+        self.target_columns = target_columns
+        self.target_transform = target_transform
+        self.nan_fill_value = nan_fill_value
         if not self.rows:
-            raise ValueError(f"No rows found in manifest: {manifest_csv}")
+            raise ValueError("No matched rows found for training.")
+        missing = [col for col in target_columns if col not in self.rows[0]]
+        if missing:
+            raise ValueError(f"Target columns missing from training rows: {missing}")
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -63,9 +98,10 @@ class FishTileDataset(Dataset):
         with np.load(tile_path, allow_pickle=False) as z:
             data = z["data"].astype(np.float32)
 
-        data = np.nan_to_num(data, nan=0.0, posinf=0.0, neginf=0.0)
-        targets = np.array([float(row[col]) for col in TARGET_COLUMNS], dtype=np.float32)
-        targets = np.log1p(targets)
+        data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
+        targets = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
+        if self.target_transform == "log1p":
+            targets = np.log1p(np.maximum(targets, 0.0))
         return torch.from_numpy(data), torch.from_numpy(targets)
 
 
@@ -79,6 +115,14 @@ class GraniteFishRegressor(nn.Module):
         freeze_backbone: bool = True,
     ) -> None:
         super().__init__()
+        try:
+            from transformers import AutoModel
+        except ImportError as exc:
+            raise SystemExit(
+                "transformers is required for model training. Install on HPC with something like:\n"
+                "  pip install torch transformers accelerate\n"
+            ) from exc
+
         self.backbone = AutoModel.from_pretrained(model_name, trust_remote_code=True)
         if freeze_backbone:
             for param in self.backbone.parameters():
@@ -107,14 +151,19 @@ def main() -> None:
     set_seed(args.seed)
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
-    dataset = FishTileDataset(args.manifest_csv)
+    rows, target_columns = load_training_rows(args)
+    if args.prepare_only:
+        print("Prepared training rows; exiting before model training because --prepare-only was set.")
+        return
+
+    dataset = FishTileDataset(rows, target_columns, args.target_transform, args.nan_fill_value)
     train_ds, val_ds = split_dataset(dataset, args.val_fraction, args.seed)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
 
     model = GraniteFishRegressor(
         model_name=args.model_name,
-        out_dim=len(TARGET_COLUMNS),
+        out_dim=len(target_columns),
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         freeze_backbone=not args.train_backbone,
@@ -137,11 +186,326 @@ def main() -> None:
 
         if val_loss < best_val:
             best_val = val_loss
-            save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch)
+            save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch, target_columns)
 
-    save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs)
+    save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs, target_columns)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Checkpoints: {args.out_dir}")
+
+
+def load_training_rows(args: argparse.Namespace) -> tuple[list[dict[str, str]], list[str]]:
+    if args.fish_csv:
+        rows, target_columns = build_manifest_from_fish_csv(args)
+    else:
+        rows = read_manifest_rows(args.manifest_csv)
+        target_columns = args.target_columns or infer_manifest_target_columns(rows)
+
+    if args.matched_manifest_csv:
+        write_manifest(rows, args.matched_manifest_csv)
+        print(f"Wrote matched manifest: {args.matched_manifest_csv}")
+
+    print(f"Matched training rows: {len(rows):,}")
+    print(f"Target columns ({len(target_columns)}): {', '.join(target_columns)}")
+    if not args.skip_sst_summary:
+        summarize_matched_tile_sst(rows)
+    return rows, target_columns
+
+
+def read_manifest_rows(path: Path) -> list[dict[str, str]]:
+    rows = []
+    with path.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            rows.append(row)
+    if not rows:
+        raise ValueError(f"No rows found in manifest: {path}")
+    if "tile_path" not in rows[0]:
+        raise ValueError(f"Manifest must contain a tile_path column: {path}")
+    return rows
+
+
+def infer_manifest_target_columns(rows: list[dict[str, str]]) -> list[str]:
+    header = list(rows[0])
+    if all(col in header for col in DEFAULT_TARGET_COLUMNS):
+        return DEFAULT_TARGET_COLUMNS
+
+    excluded = {
+        "tile_path",
+        "tile_date",
+        "tile_lat",
+        "tile_lon",
+        "fish_event_id",
+        "fish_time",
+        "fish_lat",
+        "fish_lon",
+        "match_day_gap",
+        "match_distance_km",
+        "region",
+        "sub_region",
+        "gear",
+        "LAB",
+        "REFERENCE",
+    }
+    candidates = []
+    for col in header:
+        if col in excluded or col.endswith("_present"):
+            continue
+        if all(is_float(row.get(col, "")) for row in rows[: min(len(rows), 50)]):
+            candidates.append(col)
+    if not candidates:
+        raise ValueError("Could not infer target columns; pass --target-columns.")
+    return candidates
+
+
+def build_manifest_from_fish_csv(args: argparse.Namespace) -> tuple[list[dict[str, str]], list[str]]:
+    with args.fish_csv.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        header = reader.fieldnames or []
+
+    dataset_type = args.dataset_type
+    if dataset_type == "auto":
+        dataset_type = infer_fish_csv_type(header)
+
+    if dataset_type == "manifest":
+        rows = read_manifest_rows(args.fish_csv)
+        return rows, args.target_columns or infer_manifest_target_columns(rows)
+    if dataset_type == "gf_maxn":
+        events, target_columns = load_gf_maxn_events(args.fish_csv, args)
+    elif dataset_type == "crcp_long":
+        events, target_columns = load_crcp_long_events(args.fish_csv, args)
+    else:
+        raise ValueError(f"Unsupported --dataset-type for --fish-csv: {dataset_type}")
+
+    tiles_dirs = args.tiles_dir or [p for p in DEFAULT_TILES_DIRS if p.exists()]
+    tiles = load_tiles(tiles_dirs, progress_every=args.tile_progress_every)
+    if not tiles:
+        raise ValueError(f"No .npz tiles found under: {', '.join(str(p) for p in tiles_dirs)}")
+    rows = match_events_to_tiles(events, index_tiles_by_day(tiles), args.max_days, args.max_km, target_columns)
+    if not rows:
+        raise ValueError("No fish events matched to satellite tiles. Try larger --max-days or --max-km.")
+    print(f"Tiles loaded: {len(tiles):,}")
+    print(f"Fish events loaded: {len(events):,}")
+    return rows, target_columns
+
+
+def infer_fish_csv_type(header: list[str]) -> str:
+    header_set = set(header)
+    if "tile_path" in header_set:
+        return "manifest"
+    if GF_METADATA_COLUMNS.issubset(header_set):
+        return "gf_maxn"
+    if {"time", "latitude", "longitude", "SCIENTIFIC_NAME", "NUM"}.issubset(header_set):
+        return "crcp_long"
+    raise ValueError("Could not infer fish CSV type; pass --dataset-type.")
+
+
+def load_gf_maxn_events(path: Path, args: argparse.Namespace) -> tuple[list[FishEvent], list[str]]:
+    with path.open(newline="", errors="replace") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        raise ValueError(f"No GF MAXN rows found in {path}")
+
+    species_columns = [col for col in rows[0] if col not in GF_METADATA_COLUMNS]
+    nonzero_species = [
+        col for col in species_columns
+        if sum(parse_float(row.get(col, "0")) for row in rows) > 0
+    ]
+    target_columns = args.target_columns or top_species_columns(rows, nonzero_species, args.top_n_species)
+
+    events = []
+    for row in rows:
+        try:
+            year = int(float(row[args.year_column]))
+            month = int(float(row[args.month_column]))
+            lat = float(row[args.lat_column])
+            lon = float(row[args.lon_column])
+        except (KeyError, ValueError):
+            continue
+        event_time = datetime(year, month, 15, tzinfo=timezone.utc)
+        targets = {col: parse_float(row.get(col, "0")) for col in target_columns}
+        event_id = row.get(args.event_id_column, "") or f"{year:04d}{month:02d}_{lat:.5f}_{lon:.5f}"
+        metadata = {
+            "LAB": row.get("LAB", ""),
+            "REFERENCE": row.get("REFERENCE", ""),
+        }
+        events.append(FishEvent(event_id=event_id, time=event_time, lat=lat, lon=lon, targets=targets, metadata=metadata))
+    return events, target_columns
+
+
+def top_species_columns(rows: list[dict[str, str]], species_columns: list[str], top_n: int) -> list[str]:
+    scores = []
+    for col in species_columns:
+        present = 0
+        total = 0.0
+        for row in rows:
+            value = parse_float(row.get(col, "0"))
+            present += int(value > 0)
+            total += value
+        scores.append((present, total, col))
+    scores.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    return [col for _, _, col in scores[:top_n]]
+
+
+def load_crcp_long_events(path: Path, args: argparse.Namespace) -> tuple[list[FishEvent], list[str]]:
+    species_pairs = CRCP_DEFAULT_SPECIES
+    if args.target_columns:
+        species_pairs = [(name, sanitize_target_name(name)) for name in args.target_columns]
+    species_to_target = dict(species_pairs)
+    target_columns = [target for _, target in species_pairs]
+    by_key: dict[tuple[str, str, str, str, str], FishEvent] = {}
+
+    with path.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if row.get("time") == "UTC" or row.get("latitude") == "degrees_north":
+                continue
+            try:
+                event_time = parse_utc(row["time"])
+                lat = float(row["latitude"])
+                lon = float(row["longitude"])
+                num = parse_float(row.get("NUM", "0"))
+            except (KeyError, ValueError):
+                continue
+
+            key = (
+                row["time"],
+                f"{lat:.6f}",
+                f"{lon:.6f}",
+                row.get("PRIMARY_SAMPLE_UNIT", ""),
+                row.get("STATION_NR", ""),
+            )
+            event = by_key.get(key)
+            if event is None:
+                event_id = f"{row.get('PRIMARY_SAMPLE_UNIT', 'psu')}_{row.get('STATION_NR', 'station')}_{event_time.strftime('%Y%m%d')}"
+                event = FishEvent(
+                    event_id=event_id,
+                    time=event_time,
+                    lat=lat,
+                    lon=lon,
+                    targets={col: 0.0 for col in target_columns},
+                    metadata={"region": row.get("REGION_DESCRIPTION", "") or row.get("REGION", ""), "sub_region": row.get("SUB_REGION_NAME", "")},
+                )
+                by_key[key] = event
+
+            target = species_to_target.get(row.get("SCIENTIFIC_NAME", "").strip())
+            if target:
+                event.targets[target] += num
+    return list(by_key.values()), target_columns
+
+
+def load_tiles(tile_dirs: list[Path], progress_every: int = 100000) -> list[Tile]:
+    tiles = []
+    for tile_dir in tile_dirs:
+        scanned = 0
+        loaded_before = len(tiles)
+        print(f"Scanning tiles under: {tile_dir}", flush=True)
+        for path in tile_dir.rglob("*.npz"):
+            scanned += 1
+            if progress_every and scanned % progress_every == 0:
+                print(f"  scanned {scanned:,} files; loaded {len(tiles) - loaded_before:,} valid tile records", flush=True)
+            try:
+                with np.load(path, allow_pickle=False) as z:
+                    date = scalar_to_str(z["date"])
+                    lat = float(z["lat_center"])
+                    lon = float(z["lon_center"])
+            except Exception as exc:
+                print(f"Skipping unreadable tile {path}: {exc}")
+                continue
+            if math.isfinite(lat) and math.isfinite(lon):
+                tiles.append(Tile(path=path, date=parse_utc(date), lat=lat, lon=lon))
+        print(f"  finished {tile_dir}: scanned {scanned:,}; loaded {len(tiles) - loaded_before:,}", flush=True)
+    return tiles
+
+
+def index_tiles_by_day(tiles: list[Tile]) -> dict[datetime, list[Tile]]:
+    by_day: dict[datetime, list[Tile]] = defaultdict(list)
+    for tile in tiles:
+        day = datetime(tile.date.year, tile.date.month, tile.date.day, tzinfo=timezone.utc)
+        by_day[day].append(tile)
+    return by_day
+
+
+def match_events_to_tiles(
+    events: list[FishEvent],
+    tiles_by_day: dict[datetime, list[Tile]],
+    max_days: int,
+    max_km: float,
+    target_columns: list[str],
+) -> list[dict[str, str]]:
+    rows = []
+    for event in events:
+        event_day = datetime(event.time.year, event.time.month, event.time.day, tzinfo=timezone.utc)
+        candidates = []
+        for delta in range(-max_days, max_days + 1):
+            candidates.extend(tiles_by_day.get(event_day + timedelta(days=delta), []))
+
+        best_tile = None
+        best_gap_days = math.inf
+        best_km = math.inf
+        for tile in candidates:
+            km = haversine_km(event.lat, event.lon, tile.lat, tile.lon)
+            if km > max_km:
+                continue
+            gap_days = abs((tile.date - event.time).total_seconds()) / 86400.0
+            score = (gap_days, 1 if tile.date > event.time else 0, km)
+            if best_tile is None or score < (best_gap_days, 1 if best_tile.date > event.time else 0, best_km):
+                best_tile = tile
+                best_gap_days = gap_days
+                best_km = km
+
+        if best_tile is None:
+            continue
+
+        row = {
+            "tile_path": str(best_tile.path),
+            "tile_date": best_tile.date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "tile_lat": f"{best_tile.lat:.6f}",
+            "tile_lon": f"{best_tile.lon:.6f}",
+            "fish_event_id": event.event_id,
+            "fish_time": event.time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "fish_lat": f"{event.lat:.6f}",
+            "fish_lon": f"{event.lon:.6f}",
+            "match_day_gap": f"{best_gap_days:.4f}",
+            "match_distance_km": f"{best_km:.4f}",
+        }
+        row.update(event.metadata)
+        for col in target_columns:
+            row[col] = f"{event.targets.get(col, 0.0):.6g}"
+        rows.append(row)
+    return rows
+
+
+def write_manifest(rows: list[dict[str, str]], out_csv: Path) -> None:
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = list(dict.fromkeys(col for row in rows for col in row))
+    with out_csv.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def summarize_matched_tile_sst(rows: list[dict[str, str]]) -> None:
+    fully_finite = 0
+    all_nan = 0
+    partial = 0
+    read_error = 0
+    for row in rows:
+        try:
+            with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+                finite_fraction = float(np.isfinite(z["data"][-1]).mean())
+        except Exception:
+            read_error += 1
+            continue
+        if finite_fraction == 1.0:
+            fully_finite += 1
+        elif finite_fraction == 0.0:
+            all_nan += 1
+        else:
+            partial += 1
+    print(
+        "Matched tile SST coverage: "
+        f"fully_finite={fully_finite:,}, all_nan={all_nan:,}, partial={partial:,}, read_error={read_error:,}"
+    )
 
 
 def run_epoch(
@@ -236,16 +600,18 @@ def save_checkpoint(
     path: Path,
     val_loss: float,
     epoch: int,
+    target_columns: list[str],
 ) -> None:
     torch.save(
         {
             "model_name": args.model_name,
-            "target_columns": TARGET_COLUMNS,
+            "target_columns": target_columns,
             "epoch": epoch,
             "val_loss": val_loss,
             "state_dict": model.state_dict(),
             "head_architecture": "LayerNorm -> Linear -> GELU -> Dropout -> Linear -> GELU -> Dropout -> Linear",
-            "target_transform": "log1p",
+            "target_transform": args.target_transform,
+            "nan_fill_value": args.nan_fill_value,
         },
         path,
     )
@@ -259,9 +625,68 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+def scalar_to_str(value: np.ndarray) -> str:
+    raw = value.item()
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8")
+    return str(raw)
+
+
+def parse_utc(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def parse_float(text: str | None) -> float:
+    try:
+        value = float(text or 0.0)
+    except ValueError:
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
+def is_float(text: str) -> bool:
+    try:
+        float(text)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def sanitize_target_name(name: str) -> str:
+    return "".join(ch.lower() if ch.isalnum() else "_" for ch in name).strip("_")
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    radius_km = 6371.0088
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * radius_km * math.asin(math.sqrt(a))
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest-csv", type=Path, default=Path(__file__).resolve().parent / "crcp_top3_fish_tile_manifest.csv")
+    parser.add_argument("--manifest-csv", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--fish-csv", type=Path, help="Raw fish CSV or manifest CSV. Overrides --manifest-csv when provided.")
+    parser.add_argument("--dataset-type", choices=["auto", "manifest", "gf_maxn", "crcp_long"], default="auto")
+    parser.add_argument("--tiles-dir", type=Path, action="append", help="Tile root to search. May be repeated; defaults to tiles, tiles 2, tiles 3, and tiles 4 when present.")
+    parser.add_argument("--matched-manifest-csv", type=Path, help="Optional path to save the matched fish/tile table used for training.")
+    parser.add_argument("--prepare-only", action="store_true", help="Build/load training rows, optionally write --matched-manifest-csv, then exit before model training.")
+    parser.add_argument("--target-columns", nargs="+", help="Target columns for manifests/GF, or scientific names for CRCP long CSVs.")
+    parser.add_argument("--top-n-species", type=int, default=10, help="GF MAXN species targets to choose by event prevalence when --target-columns is omitted.")
+    parser.add_argument("--target-transform", choices=["log1p", "none"], default="log1p")
+    parser.add_argument("--nan-fill-value", type=float, default=0.0, help="Value used for NaN/inf tile pixels before passing tensors to Granite; default 0.0 is normalized mean.")
+    parser.add_argument("--skip-sst-summary", action="store_true", help="Skip matched-tile SST finite/NaN summary.")
+    parser.add_argument("--event-id-column", default="REFERENCE")
+    parser.add_argument("--year-column", default="YEAR")
+    parser.add_argument("--month-column", default="MONTH")
+    parser.add_argument("--lat-column", default="LAT_DD")
+    parser.add_argument("--lon-column", default="LON_DD")
+    parser.add_argument("--max-days", type=int, default=3)
+    parser.add_argument("--max-km", type=float, default=15.0)
+    parser.add_argument("--tile-progress-every", type=int, default=100000, help="Print progress every N tile files while building raw fish/tile matches; 0 disables progress.")
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "model_runs" / "granite_top3_head")
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--epochs", type=int, default=20)
