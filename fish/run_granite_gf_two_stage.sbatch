@@ -28,6 +28,8 @@ INCLUDE_METADATA="${INCLUDE_METADATA:-0}"
 METADATA_ONLY="${METADATA_ONLY:-0}"
 OPTIMIZE_THRESHOLDS="${OPTIMIZE_THRESHOLDS:-0}"
 ABUNDANCE_LOSS_WEIGHT="${ABUNDANCE_LOSS_WEIGHT:-1.0}"
+ABUNDANCE_LOSS_WEIGHT_GRID="${ABUNDANCE_LOSS_WEIGHT_GRID:-}"
+REPORT_THRESHOLD_GRID="${REPORT_THRESHOLD_GRID:-0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
@@ -73,6 +75,8 @@ echo "Include metadata: ${INCLUDE_METADATA}"
 echo "Metadata only: ${METADATA_ONLY}"
 echo "Optimize thresholds: ${OPTIMIZE_THRESHOLDS}"
 echo "Abundance loss weight: ${ABUNDANCE_LOSS_WEIGHT}"
+echo "Abundance loss weight grid: ${ABUNDANCE_LOSS_WEIGHT_GRID:-unset}"
+echo "Report threshold grid: ${REPORT_THRESHOLD_GRID}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
@@ -91,6 +95,14 @@ THRESHOLD_ARGS=()
 if [ "${OPTIMIZE_THRESHOLDS}" = "1" ]; then
   THRESHOLD_ARGS=(--optimize-thresholds)
 fi
+if [ "${REPORT_THRESHOLD_GRID}" = "1" ]; then
+  THRESHOLD_ARGS+=(--report-threshold-grid)
+fi
+ABUNDANCE_ARGS=(--abundance-loss-weight "${ABUNDANCE_LOSS_WEIGHT}")
+if [ -n "${ABUNDANCE_LOSS_WEIGHT_GRID}" ]; then
+  read -r -a ABUNDANCE_GRID_VALUES <<< "${ABUNDANCE_LOSS_WEIGHT_GRID}"
+  ABUNDANCE_ARGS+=(--abundance-loss-weight-grid "${ABUNDANCE_GRID_VALUES[@]}")
+fi
 
 "${PYTHON_BIN}" train_granite_fish_two_stage.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -105,6 +117,6 @@ fi
   --lr "${LR}" \
   --weight-decay "${WEIGHT_DECAY}" \
   --val-fraction "${VAL_FRACTION}" \
-  --abundance-loss-weight "${ABUNDANCE_LOSS_WEIGHT}"
+  "${ABUNDANCE_ARGS[@]}"
 
 echo "Job finished: $(date)"
