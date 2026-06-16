@@ -17,31 +17,47 @@ import torch
 try:
     from train_granite_fish_classifier import auprc, auroc
     from train_granite_fish_head import (
-        DEFAULT_METADATA_FEATURES,
         MODEL_NAME,
         build_granite_backbone,
         call_backbone_encoder,
-        compute_metadata_normalization,
         infer_manifest_target_columns,
-        metadata_vector,
         pool_encoder_outputs,
-        print_metadata_normalization,
         read_manifest_rows,
     )
 except ModuleNotFoundError:
     from fish.train_granite_fish_classifier import auprc, auroc
     from fish.train_granite_fish_head import (
-        DEFAULT_METADATA_FEATURES,
         MODEL_NAME,
         build_granite_backbone,
         call_backbone_encoder,
-        compute_metadata_normalization,
         infer_manifest_target_columns,
-        metadata_vector,
         pool_encoder_outputs,
-        print_metadata_normalization,
         read_manifest_rows,
     )
+
+
+CATBOOST_METADATA_FEATURES = [
+    "fish_year",
+    "fish_month",
+    "fish_dayofyear_sin",
+    "fish_dayofyear_cos",
+    "fish_lat",
+    "fish_lon",
+    "gear",
+]
+GRANITE_METADATA_FEATURES = [
+    "fish_lat",
+    "fish_lon",
+    "tile_lat",
+    "tile_lon",
+    "match_day_gap",
+    "match_distance_km",
+    "fish_month_sin",
+    "fish_month_cos",
+    "tile_month_sin",
+    "tile_month_cos",
+]
+CATEGORICAL_METADATA_FEATURES = {"gear"}
 
 
 def main() -> None:
@@ -63,13 +79,22 @@ def main() -> None:
     print(f"Targets ({len(target_columns)}): {', '.join(target_columns)}", flush=True)
 
     metadata_features = resolve_metadata_features(args, rows)
-    metadata_mean = metadata_std = None
-    if metadata_features:
-        metadata_mean, metadata_std = compute_metadata_normalization(rows, train_idx, metadata_features)
-        print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
+    metadata_transform = fit_metadata_transform(rows, train_idx, metadata_features)
+    if metadata_transform["numeric_features"]:
+        print_metadata_normalization(
+            metadata_transform["numeric_features"],
+            metadata_transform["numeric_mean"],
+            metadata_transform["numeric_std"],
+        )
+    if metadata_transform["categorical_features"]:
+        for feature in metadata_transform["categorical_features"]:
+            print(
+                f"Metadata one-hot: {feature} categories={', '.join(metadata_transform['categorical_categories'][feature])}",
+                flush=True,
+            )
 
     embeddings = load_or_extract_embeddings(args, rows)
-    feature_matrix, feature_names = build_feature_matrix(rows, embeddings, metadata_features, metadata_mean, metadata_std)
+    feature_matrix, feature_names = build_feature_matrix(rows, embeddings, metadata_transform)
     np.save(args.out_dir / "feature_matrix.npy", feature_matrix.astype(np.float32))
     write_feature_names(args.out_dir / "feature_names.txt", feature_names)
     write_split_prevalence(args.out_dir / "split_prevalence.csv", rows, target_columns, train_idx, val_idx, test_idx)
@@ -101,7 +126,7 @@ def main() -> None:
         json.dump(all_metrics, f, indent=2)
     write_csv(args.out_dir / "summary.csv", summary_rows)
     print_summary(summary_rows)
-    write_config(args.out_dir / "config.json", args, target_columns, metadata_features, metadata_mean, metadata_std, feature_names)
+    write_config(args.out_dir / "config.json", args, target_columns, metadata_features, metadata_transform, feature_names)
     print(f"\nSaved CatBoost Granite two-step run: {args.out_dir}", flush=True)
 
 
@@ -305,28 +330,178 @@ def make_prediction_rows(cb, classifier, regressor, rows, x, y_present, y_log, i
 def build_feature_matrix(
     rows: list[dict[str, str]],
     embeddings: np.ndarray,
-    metadata_features: list[str],
-    metadata_mean: np.ndarray | None,
-    metadata_std: np.ndarray | None,
+    metadata_transform: dict[str, Any],
 ) -> tuple[np.ndarray, list[str]]:
     feature_blocks = [embeddings.astype(np.float32)]
     feature_names = [f"granite_pooled_{idx:03d}" for idx in range(embeddings.shape[1])]
-    if metadata_features:
-        metadata = np.stack([metadata_vector(row, metadata_features, metadata_mean, metadata_std) for row in rows]).astype(np.float32)
+    metadata, metadata_names = transform_metadata(rows, metadata_transform)
+    if metadata.size:
         feature_blocks.append(metadata)
-        feature_names.extend([f"metadata_{feature}" for feature in metadata_features])
+        feature_names.extend(metadata_names)
     return np.concatenate(feature_blocks, axis=1), feature_names
 
 
 def resolve_metadata_features(args: argparse.Namespace, rows: list[dict[str, str]]) -> list[str]:
     if not args.include_metadata:
         return []
-    features = args.metadata_features or DEFAULT_METADATA_FEATURES
+    features = args.metadata_features or metadata_preset_features(args.metadata_preset)
     raw_columns = set(rows[0])
-    missing = [feature for feature in features if feature not in raw_columns and not feature.endswith(("_sin", "_cos"))]
+    resolved = []
+    missing = []
+    for feature in features:
+        if feature in raw_columns or is_derived_metadata_feature(feature):
+            resolved.append(feature)
+        elif feature in CATEGORICAL_METADATA_FEATURES:
+            # Gear is not available for GF/CRCP manifests; skip it like tree_model does.
+            continue
+        else:
+            missing.append(feature)
     if missing:
         print(f"Metadata features missing from manifest and filled as 0: {', '.join(missing)}", flush=True)
-    return features
+        resolved.extend(missing)
+    print(f"Metadata preset: {args.metadata_preset}; features: {', '.join(resolved)}", flush=True)
+    return resolved
+
+
+def metadata_preset_features(preset: str) -> list[str]:
+    if preset == "catboost":
+        return list(CATBOOST_METADATA_FEATURES)
+    if preset == "granite":
+        return list(GRANITE_METADATA_FEATURES)
+    if preset == "both":
+        return list(dict.fromkeys(CATBOOST_METADATA_FEATURES + GRANITE_METADATA_FEATURES))
+    raise ValueError(preset)
+
+
+def fit_metadata_transform(rows: list[dict[str, str]], train_idx: list[int], metadata_features: list[str]) -> dict[str, Any]:
+    numeric_features = [feature for feature in metadata_features if feature not in CATEGORICAL_METADATA_FEATURES]
+    categorical_features = [feature for feature in metadata_features if feature in CATEGORICAL_METADATA_FEATURES]
+    numeric_mean = np.zeros(len(numeric_features), dtype=np.float32)
+    numeric_std = np.ones(len(numeric_features), dtype=np.float32)
+    if numeric_features:
+        matrix = np.stack([metadata_numeric_vector(rows[int(idx)], numeric_features) for idx in train_idx]).astype(np.float32)
+        numeric_mean = matrix.mean(axis=0).astype(np.float32)
+        numeric_std = matrix.std(axis=0).astype(np.float32)
+        numeric_std = np.where(numeric_std < 1e-6, 1.0, numeric_std).astype(np.float32)
+    categorical_categories = {}
+    for feature in categorical_features:
+        values = sorted({metadata_categorical_value(rows[int(idx)], feature) for idx in train_idx})
+        categorical_categories[feature] = values or ["NA"]
+    return {
+        "numeric_features": numeric_features,
+        "numeric_mean": numeric_mean,
+        "numeric_std": numeric_std,
+        "categorical_features": categorical_features,
+        "categorical_categories": categorical_categories,
+    }
+
+
+def transform_metadata(rows: list[dict[str, str]], transform: dict[str, Any]) -> tuple[np.ndarray, list[str]]:
+    blocks = []
+    names = []
+    numeric_features = transform["numeric_features"]
+    if numeric_features:
+        matrix = np.stack([metadata_numeric_vector(row, numeric_features) for row in rows]).astype(np.float32)
+        matrix = (matrix - transform["numeric_mean"]) / transform["numeric_std"]
+        blocks.append(matrix)
+        names.extend([f"metadata_{feature}" for feature in numeric_features])
+    for feature in transform["categorical_features"]:
+        categories = transform["categorical_categories"][feature]
+        category_to_idx = {value: idx for idx, value in enumerate(categories)}
+        one_hot = np.zeros((len(rows), len(categories)), dtype=np.float32)
+        for row_idx, row in enumerate(rows):
+            value = metadata_categorical_value(row, feature)
+            if value in category_to_idx:
+                one_hot[row_idx, category_to_idx[value]] = 1.0
+        blocks.append(one_hot)
+        names.extend([f"metadata_{feature}={category}" for category in categories])
+    if not blocks:
+        return np.empty((len(rows), 0), dtype=np.float32), []
+    return np.concatenate(blocks, axis=1), names
+
+
+def metadata_numeric_vector(row: dict[str, str], features: list[str]) -> np.ndarray:
+    return np.array([metadata_numeric_value(row, feature) for feature in features], dtype=np.float32)
+
+
+def metadata_numeric_value(row: dict[str, str], feature: str) -> float:
+    if feature == "fish_year":
+        return date_component(row.get("fish_time", ""), "year", row.get("fish_year", ""))
+    if feature == "fish_month":
+        return date_component(row.get("fish_time", ""), "month", row.get("fish_month", ""))
+    if feature == "fish_dayofyear_sin":
+        return dayofyear_circular_feature(row.get("fish_time", ""), "sin", row.get("fish_dayofyear", ""))
+    if feature == "fish_dayofyear_cos":
+        return dayofyear_circular_feature(row.get("fish_time", ""), "cos", row.get("fish_dayofyear", ""))
+    if feature == "fish_month_sin":
+        return month_circular_feature(row.get("fish_time", ""), "sin")
+    if feature == "fish_month_cos":
+        return month_circular_feature(row.get("fish_time", ""), "cos")
+    if feature == "tile_month_sin":
+        return month_circular_feature(row.get("tile_date", ""), "sin")
+    if feature == "tile_month_cos":
+        return month_circular_feature(row.get("tile_date", ""), "cos")
+    return parse_float(row.get(feature, "0"))
+
+
+def metadata_categorical_value(row: dict[str, str], feature: str) -> str:
+    return row.get(feature, "") or "NA"
+
+
+def is_derived_metadata_feature(feature: str) -> bool:
+    return feature in {
+        "fish_year",
+        "fish_month",
+        "fish_dayofyear_sin",
+        "fish_dayofyear_cos",
+        "fish_month_sin",
+        "fish_month_cos",
+        "tile_month_sin",
+        "tile_month_cos",
+    }
+
+
+def date_component(text: str, component: str, fallback: str = "") -> float:
+    if text:
+        try:
+            dt = datetime_from_text(text)
+            return float(dt.year if component == "year" else dt.month)
+        except ValueError:
+            pass
+    return parse_float(fallback)
+
+
+def month_circular_feature(text: str, component: str) -> float:
+    try:
+        month = datetime_from_text(text).month
+    except ValueError:
+        return 0.0
+    angle = 2.0 * math.pi * (month - 1) / 12.0
+    return math.sin(angle) if component == "sin" else math.cos(angle)
+
+
+def dayofyear_circular_feature(text: str, component: str, fallback: str = "") -> float:
+    try:
+        day = datetime_from_text(text).timetuple().tm_yday
+    except ValueError:
+        try:
+            day = int(float(fallback))
+        except ValueError:
+            return 0.0
+    angle = 2.0 * math.pi * (day - 1) / 365.25
+    return math.sin(angle) if component == "sin" else math.cos(angle)
+
+
+def datetime_from_text(text: str):
+    from datetime import datetime
+
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def print_metadata_normalization(metadata_features: list[str], mean: np.ndarray, std: np.ndarray) -> None:
+    print("Metadata standardization: using train split mean/std.", flush=True)
+    for feature, mu, sigma in zip(metadata_features, mean, std):
+        print(f"Metadata standardization: {feature} mean={mu:.6g} std={sigma:.6g}", flush=True)
 
 
 def split_indices(n: int, val_fraction: float, test_fraction: float, seed: int) -> tuple[list[int], list[int], list[int]]:
@@ -442,14 +617,18 @@ def write_feature_names(path: Path, feature_names: list[str]) -> None:
             f.write(f"{name}\n")
 
 
-def write_config(path: Path, args: argparse.Namespace, target_columns: list[str], metadata_features: list[str], metadata_mean, metadata_std, feature_names: list[str]) -> None:
+def write_config(path: Path, args: argparse.Namespace, target_columns: list[str], metadata_features: list[str], metadata_transform: dict[str, Any], feature_names: list[str]) -> None:
     payload = {
         "args": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
         "target_columns": target_columns,
+        "metadata_preset": args.metadata_preset,
         "metadata_features": metadata_features,
         "metadata_standardization": "train_mean_std" if metadata_features else "none",
-        "metadata_mean": metadata_mean.tolist() if metadata_mean is not None else None,
-        "metadata_std": metadata_std.tolist() if metadata_std is not None else None,
+        "metadata_numeric_features": metadata_transform["numeric_features"],
+        "metadata_numeric_mean": metadata_transform["numeric_mean"].tolist(),
+        "metadata_numeric_std": metadata_transform["numeric_std"].tolist(),
+        "metadata_categorical_features": metadata_transform["categorical_features"],
+        "metadata_categorical_categories": metadata_transform["categorical_categories"],
         "feature_count": len(feature_names),
     }
     with path.open("w") as f:
@@ -523,6 +702,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--target-columns", nargs="+")
     parser.add_argument("--include-metadata", action="store_true")
+    parser.add_argument("--metadata-preset", choices=["catboost", "granite", "both"], default="catboost", help="Default metadata feature set when --metadata-features is omitted.")
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--embeddings-npy", type=Path, help="Optional precomputed pooled embedding matrix matching manifest row order.")
     parser.add_argument("--embedding-batch-size", type=int, default=16)

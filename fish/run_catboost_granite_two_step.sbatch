@@ -19,6 +19,7 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 INCLUDE_METADATA="${INCLUDE_METADATA:-1}"
+METADATA_PRESET="${METADATA_PRESET:-catboost}"
 EMBEDDING_BATCH_SIZE="${EMBEDDING_BATCH_SIZE:-16}"
 CLASSIFIER_ITERATIONS="${CLASSIFIER_ITERATIONS:-500}"
 REGRESSOR_ITERATIONS="${REGRESSOR_ITERATIONS:-500}"
@@ -60,6 +61,7 @@ echo "Manifest CSV: ${MANIFEST_CSV}"
 echo "Output dir: ${OUT_DIR}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "Include metadata: ${INCLUDE_METADATA}"
+echo "Metadata preset: ${METADATA_PRESET}"
 echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Classifier iterations: ${CLASSIFIER_ITERATIONS}"
 echo "Regressor iterations: ${REGRESSOR_ITERATIONS}"
@@ -99,6 +101,7 @@ fi
   "${METADATA_ARGS[@]}" \
   "${PATH_ARGS[@]}" \
   "${EMBEDDING_ARGS[@]}" \
+  --metadata-preset "${METADATA_PRESET}" \
   --embedding-batch-size "${EMBEDDING_BATCH_SIZE}" \
   --classifier-iterations "${CLASSIFIER_ITERATIONS}" \
   --regressor-iterations "${REGRESSOR_ITERATIONS}" \
