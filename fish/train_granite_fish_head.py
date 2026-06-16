@@ -352,6 +352,7 @@ def main() -> None:
         if val_loss < best_val:
             best_val = val_loss
             save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch, target_columns)
+            print_metrics_table(epoch_metrics, title=f"Best validation metrics at epoch {epoch:03d}")
             write_prediction_csv(
                 args.out_dir / "validation_predictions_best.csv",
                 val_ds,
@@ -361,6 +362,9 @@ def main() -> None:
                 val_preds,
                 args.target_transform,
             )
+
+        if epoch == args.epochs:
+            print_metrics_table(epoch_metrics, title=f"Final validation metrics at epoch {epoch:03d}")
 
     save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs, target_columns)
     print(f"Best validation loss: {best_val:.5f}")
@@ -827,6 +831,21 @@ def mean_metric(metrics: list[dict[str, object]], metric: str, space: str) -> fl
 
 def format_metric(value: float) -> str:
     return "nan" if not math.isfinite(value) else f"{value:.4f}"
+
+
+def print_metrics_table(metrics: list[dict[str, object]], title: str) -> None:
+    print(title, flush=True)
+    print("target,space,n,r2,rmse,mae,mean_observed,mean_predicted", flush=True)
+    for row in metrics:
+        print(
+            f"{row['target']},{row['space']},{row['n']},"
+            f"{format_metric(float(row['r2']))},"
+            f"{format_metric(float(row['rmse']))},"
+            f"{format_metric(float(row['mae']))},"
+            f"{format_metric(float(row['mean_observed']))},"
+            f"{format_metric(float(row['mean_predicted']))}",
+            flush=True,
+        )
 
 
 def write_metrics_csv(path: Path, metrics: list[dict[str, object]]) -> None:
