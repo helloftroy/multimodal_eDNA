@@ -107,6 +107,7 @@ class GraniteFishTwoStage(nn.Module):
         metadata_hidden_dim: int = 64,
         metadata_embedding_dim: int = 64,
         metadata_only: bool = False,
+        shared_head_hidden_dim: int = 0,
     ) -> None:
         super().__init__()
         self.metadata_only = metadata_only
@@ -133,10 +134,21 @@ class GraniteFishTwoStage(nn.Module):
         if self.metadata_only and self.metadata_encoder is None:
             raise ValueError("Metadata-only model requires metadata_dim > 0.")
 
+        self.shared_head = None
+        head_dim = head_input_dim
+        if shared_head_hidden_dim > 0:
+            self.shared_head = nn.Sequential(
+                nn.LayerNorm(head_input_dim),
+                nn.Linear(head_input_dim, shared_head_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+            )
+            head_dim = shared_head_hidden_dim
+
         def make_head():
             return nn.Sequential(
-                nn.LayerNorm(head_input_dim),
-                nn.Linear(head_input_dim, hidden_dim),
+                nn.LayerNorm(head_dim),
+                nn.Linear(head_dim, hidden_dim),
                 nn.GELU(),
                 nn.Dropout(dropout),
                 nn.Linear(hidden_dim, hidden_dim // 2),
@@ -160,6 +172,8 @@ class GraniteFishTwoStage(nn.Module):
                 if metadata is None:
                     raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
                 pooled = torch.cat([pooled, self.metadata_encoder(metadata)], dim=1)
+        if self.shared_head is not None:
+            pooled = self.shared_head(pooled)
         return self.presence_head(pooled), self.abundance_head(pooled)
 
 
@@ -199,6 +213,12 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
 
     if args.metadata_only:
         args.include_metadata = True
+    if args.abundance_loss_weight_grid and args.shared_head_hidden_dim <= 0 and not args.train_backbone:
+        args.shared_head_hidden_dim = args.hidden_dim
+        print(
+            f"Abundance loss weight grid enabled shared two-stage trunk with hidden_dim={args.shared_head_hidden_dim}.",
+            flush=True,
+        )
     run_threshold_optimization = args.optimize_thresholds and not args.skip_threshold_optimization
     report_threshold_grid = args.report_threshold_grid or bool(args.abundance_loss_weight_grid)
 
@@ -242,6 +262,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
         metadata_hidden_dim=args.metadata_hidden_dim,
         metadata_embedding_dim=args.metadata_embedding_dim,
         metadata_only=args.metadata_only,
+        shared_head_hidden_dim=args.shared_head_hidden_dim,
     ).to(device)
 
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
@@ -814,6 +835,7 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "metadata_standardization": "train_mean_std" if metadata_features else "none",
             "metadata_mean": metadata_mean.tolist() if metadata_mean is not None else None,
             "metadata_std": metadata_std.tolist() if metadata_std is not None else None,
+            "shared_head_hidden_dim": args.shared_head_hidden_dim,
             "val_fraction": args.val_fraction,
             "test_fraction": args.test_fraction,
             "optimize_thresholds": args.optimize_thresholds,
@@ -849,6 +871,7 @@ def parse_args():
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--metadata-hidden-dim", type=int, default=64)
     parser.add_argument("--metadata-embedding-dim", type=int, default=64)
+    parser.add_argument("--shared-head-hidden-dim", type=int, default=0, help="Optional shared trainable trunk before separate presence/abundance heads. Lambda grids enable this automatically when the backbone is frozen.")
     parser.add_argument("--skip-sst-summary", action="store_true")
     parser.add_argument("--event-id-column", default="REFERENCE")
     parser.add_argument("--year-column", default="YEAR")
