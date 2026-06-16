@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Train a two-stage Granite fish model: presence plus abundance-if-present."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import random
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset, random_split
+
+try:
+    from train_granite_fish_head import (
+        BACKBONE_EMBED_DIM,
+        DEFAULT_MANIFEST,
+        DEFAULT_METADATA_FEATURES,
+        MODEL_NAME,
+        build_granite_backbone,
+        call_backbone_encoder,
+        load_training_rows,
+        metadata_vector,
+        pool_encoder_outputs,
+        resolve_metadata_features,
+    )
+    from train_granite_fish_classifier import auprc, auroc, safe_div, sigmoid_np
+except ModuleNotFoundError:
+    from fish.train_granite_fish_head import (
+        BACKBONE_EMBED_DIM,
+        DEFAULT_MANIFEST,
+        DEFAULT_METADATA_FEATURES,
+        MODEL_NAME,
+        build_granite_backbone,
+        call_backbone_encoder,
+        load_training_rows,
+        metadata_vector,
+        pool_encoder_outputs,
+        resolve_metadata_features,
+    )
+    from fish.train_granite_fish_classifier import auprc, auroc, safe_div, sigmoid_np
+
+
+class FishTwoStageDataset(Dataset):
+    def __init__(
+        self,
+        rows: list[dict[str, str]],
+        target_columns: list[str],
+        nan_fill_value: float,
+        metadata_features: list[str] | None = None,
+    ) -> None:
+        self.rows = rows
+        self.target_columns = target_columns
+        self.nan_fill_value = nan_fill_value
+        self.metadata_features = metadata_features or []
+        if not rows:
+            raise ValueError("No matched rows found for training.")
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int):
+        row = self.rows[idx]
+        with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+            data = z["data"].astype(np.float32)
+        data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
+        counts = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
+        presence = (counts > 0.0).astype(np.float32)
+        log_abundance = np.log1p(np.maximum(counts, 0.0)).astype(np.float32)
+        if self.metadata_features:
+            metadata = metadata_vector(row, self.metadata_features)
+            return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(presence), torch.from_numpy(log_abundance)
+        return torch.from_numpy(data), torch.from_numpy(presence), torch.from_numpy(log_abundance)
+
+
+class GraniteFishTwoStage(nn.Module):
+    def __init__(
+        self,
+        model_name: str,
+        out_dim: int,
+        hidden_dim: int = 256,
+        dropout: float = 0.2,
+        freeze_backbone: bool = True,
+        local_files_only: bool = False,
+        metadata_dim: int = 0,
+        metadata_hidden_dim: int = 64,
+        metadata_embedding_dim: int = 64,
+    ) -> None:
+        super().__init__()
+        self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
+        print(load_summary, flush=True)
+        if freeze_backbone:
+            for param in self.backbone.parameters():
+                param.requires_grad = False
+
+        self.metadata_encoder = None
+        head_input_dim = BACKBONE_EMBED_DIM
+        if metadata_dim:
+            self.metadata_encoder = nn.Sequential(
+                nn.LayerNorm(metadata_dim),
+                nn.Linear(metadata_dim, metadata_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(metadata_hidden_dim, metadata_embedding_dim),
+                nn.GELU(),
+            )
+            head_input_dim += metadata_embedding_dim
+
+        def make_head():
+            return nn.Sequential(
+                nn.LayerNorm(head_input_dim),
+                nn.Linear(head_input_dim, hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim // 2, out_dim),
+            )
+
+        self.presence_head = make_head()
+        self.abundance_head = make_head()
+
+    def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
+        outputs = call_backbone_encoder(self.backbone, pixel_values)
+        pooled = pool_encoder_outputs(outputs)
+        if self.metadata_encoder is not None:
+            if metadata is None:
+                raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
+            pooled = torch.cat([pooled, self.metadata_encoder(metadata)], dim=1)
+        return self.presence_head(pooled), self.abundance_head(pooled)
+
+
+def main() -> None:
+    args = parse_args()
+    set_seed(args.seed)
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+
+    rows, target_columns = load_training_rows(args)
+    if args.prepare_only:
+        print("Prepared training rows; exiting before model training because --prepare-only was set.")
+        return
+
+    metadata_features = resolve_metadata_features(args, rows)
+    if metadata_features:
+        print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
+
+    dataset = FishTwoStageDataset(rows, target_columns, args.nan_fill_value, metadata_features)
+    train_ds, val_ds = split_dataset(dataset, args.val_fraction, args.seed)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
+
+    model = GraniteFishTwoStage(
+        model_name=args.model_name,
+        out_dim=len(target_columns),
+        hidden_dim=args.hidden_dim,
+        dropout=args.dropout,
+        freeze_backbone=not args.train_backbone,
+        local_files_only=args.local_files_only,
+        metadata_dim=len(metadata_features),
+        metadata_hidden_dim=args.metadata_hidden_dim,
+        metadata_embedding_dim=args.metadata_embedding_dim,
+    ).to(device)
+
+    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
+    bce_loss = nn.BCEWithLogitsLoss()
+    huber_loss = nn.SmoothL1Loss(reduction="none")
+
+    best_val = math.inf
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    metrics_rows: list[dict[str, object]] = []
+
+    for epoch in range(1, args.epochs + 1):
+        train_loss, train_cls, train_abund = run_epoch(model, train_loader, bce_loss, huber_loss, optimizer, device, args.abundance_loss_weight)
+        val = evaluate(model, val_loader, bce_loss, huber_loss, device, args.abundance_loss_weight)
+        val_loss, val_cls_loss, val_abund_loss, logits, log_abund_pred, presence, log_abund_true = val
+        probs = sigmoid_np(logits)
+        epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch)
+        metrics_rows.extend(epoch_metrics)
+        mean_auc = mean_metric(epoch_metrics, "auroc")
+        mean_auprc = mean_metric(epoch_metrics, "auprc")
+        mean_rmse_pos = mean_metric(epoch_metrics, "rmse_log_positive")
+        print(
+            f"epoch {epoch:03d} train_loss={train_loss:.5f} train_cls={train_cls:.5f} train_abund={train_abund:.5f} "
+            f"val_loss={val_loss:.5f} val_cls={val_cls_loss:.5f} val_abund={val_abund_loss:.5f} "
+            f"val_auroc={format_metric(mean_auc)} val_auprc={format_metric(mean_auprc)} "
+            f"val_rmse_log_pos={format_metric(mean_rmse_pos)}",
+            flush=True,
+        )
+        write_metrics_csv(args.out_dir / "validation_two_stage_metrics_by_epoch.csv", metrics_rows)
+        write_prediction_csv(args.out_dir / "validation_two_stage_predictions_last.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
+
+        if val_loss < best_val:
+            best_val = val_loss
+            save_checkpoint(model, args, args.out_dir / "best_fish_two_stage.pt", val_loss, epoch, target_columns, metadata_features)
+            print_metrics_table(epoch_metrics, title=f"Best validation two-stage metrics at epoch {epoch:03d}")
+            write_prediction_csv(args.out_dir / "validation_two_stage_predictions_best.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
+
+        if epoch == args.epochs:
+            print_metrics_table(epoch_metrics, title=f"Final validation two-stage metrics at epoch {epoch:03d}")
+
+    save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features)
+    print(f"Best validation loss: {best_val:.5f}")
+    print(f"Checkpoints: {args.out_dir}")
+
+
+def run_epoch(model, loader, bce_loss, huber_loss, optimizer, device, abundance_weight: float):
+    model.train()
+    total = total_cls = total_abund = 0.0
+    total_n = 0
+    for batch in loader:
+        pixel_values, metadata, presence, log_abund = unpack_batch(batch)
+        pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        presence = presence.to(device, non_blocking=True)
+        log_abund = log_abund.to(device, non_blocking=True)
+        optimizer.zero_grad(set_to_none=True)
+        logits, log_pred = model(pixel_values, metadata)
+        cls = bce_loss(logits, presence)
+        abund = positive_huber_loss(huber_loss, log_pred, log_abund, presence)
+        loss = cls + abundance_weight * abund
+        loss.backward()
+        optimizer.step()
+        n = pixel_values.size(0)
+        total += float(loss.detach()) * n
+        total_cls += float(cls.detach()) * n
+        total_abund += float(abund.detach()) * n
+        total_n += n
+    return total / max(total_n, 1), total_cls / max(total_n, 1), total_abund / max(total_n, 1)
+
+
+@torch.no_grad()
+def evaluate(model, loader, bce_loss, huber_loss, device, abundance_weight: float):
+    model.eval()
+    total = total_cls = total_abund = 0.0
+    total_n = 0
+    logits_batches = []
+    pred_batches = []
+    presence_batches = []
+    abund_batches = []
+    for batch in loader:
+        pixel_values, metadata, presence, log_abund = unpack_batch(batch)
+        pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        presence = presence.to(device, non_blocking=True)
+        log_abund = log_abund.to(device, non_blocking=True)
+        logits, log_pred = model(pixel_values, metadata)
+        cls = bce_loss(logits, presence)
+        abund = positive_huber_loss(huber_loss, log_pred, log_abund, presence)
+        loss = cls + abundance_weight * abund
+        n = pixel_values.size(0)
+        total += float(loss) * n
+        total_cls += float(cls) * n
+        total_abund += float(abund) * n
+        total_n += n
+        logits_batches.append(logits.cpu().numpy())
+        pred_batches.append(log_pred.cpu().numpy())
+        presence_batches.append(presence.cpu().numpy())
+        abund_batches.append(log_abund.cpu().numpy())
+    return (
+        total / max(total_n, 1),
+        total_cls / max(total_n, 1),
+        total_abund / max(total_n, 1),
+        np.concatenate(logits_batches, axis=0),
+        np.concatenate(pred_batches, axis=0),
+        np.concatenate(presence_batches, axis=0),
+        np.concatenate(abund_batches, axis=0),
+    )
+
+
+def positive_huber_loss(huber_loss, pred, target, presence):
+    losses = huber_loss(pred, target)
+    positive = presence > 0.5
+    if not positive.any():
+        return losses.sum() * 0.0
+    return losses[positive].mean()
+
+
+def unpack_batch(batch):
+    if len(batch) == 4:
+        pixel_values, metadata, presence, log_abund = batch
+        return pixel_values, metadata, presence, log_abund
+    pixel_values, presence, log_abund = batch
+    return pixel_values, None, presence, log_abund
+
+
+def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch):
+    rows = []
+    for idx, target in enumerate(target_columns):
+        y_true = presence[:, idx].astype(np.int32)
+        y_prob = probs[:, idx]
+        positive = y_true == 1
+        residual = log_pred[positive, idx] - log_true[positive, idx]
+        rows.append(
+            {
+                "epoch": epoch,
+                "split": "val",
+                "target": target,
+                "n": int(len(y_true)),
+                "positive_n": int(positive.sum()),
+                "prevalence": float(y_true.mean()) if len(y_true) else math.nan,
+                "auroc": auroc(y_true, y_prob),
+                "auprc": auprc(y_true, y_prob),
+                "rmse_log_positive": float(np.sqrt(np.mean(residual ** 2))) if len(residual) else math.nan,
+                "mae_log_positive": float(np.mean(np.abs(residual))) if len(residual) else math.nan,
+                "mean_observed_log_positive": float(np.mean(log_true[positive, idx])) if positive.any() else math.nan,
+                "mean_predicted_log_positive": float(np.mean(log_pred[positive, idx])) if positive.any() else math.nan,
+            }
+        )
+    return rows
+
+
+def mean_metric(metrics, metric):
+    values = [float(row[metric]) for row in metrics if math.isfinite(float(row[metric]))]
+    return float(np.mean(values)) if values else math.nan
+
+
+def format_metric(value):
+    return "nan" if not math.isfinite(value) else f"{value:.4f}"
+
+
+def print_metrics_table(metrics, title):
+    print(title, flush=True)
+    print("target,n,positive_n,prevalence,auroc,auprc,rmse_log_positive,mae_log_positive,mean_observed_log_positive,mean_predicted_log_positive", flush=True)
+    for row in metrics:
+        print(
+            f"{row['target']},{row['n']},{row['positive_n']},{format_metric(float(row['prevalence']))},"
+            f"{format_metric(float(row['auroc']))},{format_metric(float(row['auprc']))},"
+            f"{format_metric(float(row['rmse_log_positive']))},{format_metric(float(row['mae_log_positive']))},"
+            f"{format_metric(float(row['mean_observed_log_positive']))},{format_metric(float(row['mean_predicted_log_positive']))}",
+            flush=True,
+        )
+
+
+def write_metrics_csv(path, metrics):
+    if not metrics:
+        return
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(metrics[0]))
+        writer.writeheader()
+        writer.writerows(metrics)
+
+
+def write_prediction_csv(path, val_ds, source_rows, target_columns, presence, probs, log_true, log_pred):
+    indices = list(getattr(val_ds, "indices", range(len(presence))))
+    fieldnames = ["row_index", "fish_event_id", "tile_path", "tile_date", "fish_time", "target", "observed_presence", "predicted_probability", "observed_log_abundance", "predicted_log_abundance_positive_head", "observed_raw_count", "predicted_raw_abundance_positive_head", "expected_raw_abundance_probability_times_positive_head"]
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for out_i, row_index in enumerate(indices):
+            source = source_rows[int(row_index)]
+            for target_i, target in enumerate(target_columns):
+                prob = float(probs[out_i, target_i])
+                pred_raw = float(max(0.0, np.expm1(log_pred[out_i, target_i])))
+                writer.writerow(
+                    {
+                        "row_index": int(row_index),
+                        "fish_event_id": source.get("fish_event_id", ""),
+                        "tile_path": source.get("tile_path", ""),
+                        "tile_date": source.get("tile_date", ""),
+                        "fish_time": source.get("fish_time", ""),
+                        "target": target,
+                        "observed_presence": int(presence[out_i, target_i]),
+                        "predicted_probability": prob,
+                        "observed_log_abundance": float(log_true[out_i, target_i]),
+                        "predicted_log_abundance_positive_head": float(log_pred[out_i, target_i]),
+                        "observed_raw_count": float(np.expm1(log_true[out_i, target_i])),
+                        "predicted_raw_abundance_positive_head": pred_raw,
+                        "expected_raw_abundance_probability_times_positive_head": prob * pred_raw,
+                    }
+                )
+
+
+def split_dataset(dataset, val_fraction, seed):
+    val_n = max(1, int(len(dataset) * val_fraction))
+    train_n = len(dataset) - val_n
+    if train_n < 1:
+        raise ValueError("Need at least two matched samples for train/validation split.")
+    generator = torch.Generator().manual_seed(seed)
+    return random_split(dataset, [train_n, val_n], generator=generator)
+
+
+def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata_features):
+    torch.save(
+        {
+            "model_name": args.model_name,
+            "target_columns": target_columns,
+            "epoch": epoch,
+            "val_loss": val_loss,
+            "state_dict": model.state_dict(),
+            "task": "presence_then_abundance_if_present",
+            "abundance_loss": "SmoothL1/Huber on log1p(count), positives only",
+            "abundance_loss_weight": args.abundance_loss_weight,
+            "nan_fill_value": args.nan_fill_value,
+            "local_files_only": args.local_files_only,
+            "include_metadata": args.include_metadata,
+            "metadata_features": metadata_features,
+        },
+        path,
+    )
+
+
+def set_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest-csv", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--fish-csv", type=Path)
+    parser.add_argument("--dataset-type", choices=["auto", "manifest", "gf_maxn", "fwc_fim", "crcp_long"], default="auto")
+    parser.add_argument("--tiles-dir", type=Path, action="append")
+    parser.add_argument("--matched-manifest-csv", type=Path)
+    parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--target-columns", nargs="+")
+    parser.add_argument("--top-n-species", type=int, default=10)
+    parser.add_argument("--nan-fill-value", type=float, default=0.0)
+    parser.add_argument("--include-metadata", action="store_true")
+    parser.add_argument("--metadata-features", nargs="+")
+    parser.add_argument("--metadata-hidden-dim", type=int, default=64)
+    parser.add_argument("--metadata-embedding-dim", type=int, default=64)
+    parser.add_argument("--skip-sst-summary", action="store_true")
+    parser.add_argument("--event-id-column", default="REFERENCE")
+    parser.add_argument("--year-column", default="YEAR")
+    parser.add_argument("--month-column", default="MONTH")
+    parser.add_argument("--lat-column", default="LAT_DD")
+    parser.add_argument("--lon-column", default="LON_DD")
+    parser.add_argument("--max-days", type=int, default=3)
+    parser.add_argument("--max-km", type=float, default=15.0)
+    parser.add_argument("--tile-progress-every", type=int, default=100000)
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "model_runs" / "granite_two_stage")
+    parser.add_argument("--model-name", default=MODEL_NAME)
+    parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--device")
+    parser.add_argument("--train-backbone", action="store_true")
+    parser.add_argument("--abundance-loss-weight", type=float, default=1.0)
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    main()

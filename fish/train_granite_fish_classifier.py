@@ -183,11 +183,13 @@ def main() -> None:
         epoch_metrics = classification_metrics(val_targets, val_probs, target_columns, epoch=epoch, split="val")
         metrics_rows.extend(epoch_metrics)
         mean_auc = mean_metric(epoch_metrics, "auroc")
+        mean_auprc = mean_metric(epoch_metrics, "auprc")
         mean_f1 = mean_metric(epoch_metrics, "f1")
         mean_acc = mean_metric(epoch_metrics, "accuracy")
         print(
             f"epoch {epoch:03d} train_loss={train_loss:.5f} val_loss={val_loss:.5f} "
-            f"val_auroc={format_metric(mean_auc)} val_f1={format_metric(mean_f1)} "
+            f"val_auroc={format_metric(mean_auc)} val_auprc={format_metric(mean_auprc)} "
+            f"val_f1={format_metric(mean_f1)} "
             f"val_accuracy={format_metric(mean_acc)}",
             flush=True,
         )
@@ -312,6 +314,7 @@ def classification_metrics(
                 "n": int(len(y_true)),
                 "prevalence": float(y_true.mean()) if len(y_true) else math.nan,
                 "auroc": auroc(y_true, y_prob),
+                "auprc": auprc(y_true, y_prob),
                 "accuracy": safe_div(tp + tn, len(y_true)),
                 "precision": precision,
                 "recall": recall,
@@ -348,6 +351,17 @@ def auroc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     return (pos_rank_sum - positives * (positives + 1) / 2.0) / (positives * negatives)
 
 
+def auprc(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    positives = int(y_true.sum())
+    if positives == 0:
+        return math.nan
+    order = np.argsort(-y_score)
+    sorted_true = y_true[order]
+    tp = np.cumsum(sorted_true)
+    precision = tp / np.arange(1, len(sorted_true) + 1)
+    return float((precision * sorted_true).sum() / positives)
+
+
 def sigmoid_np(logits: np.ndarray) -> np.ndarray:
     return 1.0 / (1.0 + np.exp(-logits))
 
@@ -367,11 +381,12 @@ def format_metric(value: float) -> str:
 
 def print_metrics_table(metrics: list[dict[str, object]], title: str) -> None:
     print(title, flush=True)
-    print("target,n,prevalence,auroc,accuracy,precision,recall,f1,brier,tp,tn,fp,fn", flush=True)
+    print("target,n,prevalence,auroc,auprc,accuracy,precision,recall,f1,brier,tp,tn,fp,fn", flush=True)
     for row in metrics:
         print(
             f"{row['target']},{row['n']},{format_metric(float(row['prevalence']))},"
-            f"{format_metric(float(row['auroc']))},{format_metric(float(row['accuracy']))},"
+            f"{format_metric(float(row['auroc']))},{format_metric(float(row['auprc']))},"
+            f"{format_metric(float(row['accuracy']))},"
             f"{format_metric(float(row['precision']))},{format_metric(float(row['recall']))},"
             f"{format_metric(float(row['f1']))},{format_metric(float(row['brier']))},"
             f"{row['tp']},{row['tn']},{row['fp']},{row['fn']}",
