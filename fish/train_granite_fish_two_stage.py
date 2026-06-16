@@ -276,6 +276,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
     best_summary: dict[str, object] = {}
     last_val_metrics = []
     last_test_metrics = []
+    last_bce_rows = []
 
     for epoch in range(1, args.epochs + 1):
         train_loss, train_cls, train_abund = run_epoch(model, train_loader, bce_loss, huber_loss, optimizer, device, args.abundance_loss_weight)
@@ -285,6 +286,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
         epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch, split="val")
         last_val_metrics = epoch_metrics
         metrics_rows.extend(epoch_metrics)
+        epoch_bce_rows = per_target_bce_rows(logits, presence, target_columns, epoch, split="validation")
         val_thresholds = []
         epoch_threshold_rows = []
         if run_threshold_optimization:
@@ -300,6 +302,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
             test_metrics = two_stage_metrics(test_presence, test_probs, test_log_true, test_log_pred, target_columns, epoch, split="test")
             last_test_metrics = test_metrics
             metrics_rows.extend(test_metrics)
+            epoch_bce_rows.extend(per_target_bce_rows(test_logits, test_presence, target_columns, epoch, split="test"))
             if run_threshold_optimization:
                 thresholds_by_target = {row["target"]: float(row["threshold"]) for row in val_thresholds}
                 test_threshold_metrics = threshold_metrics_at_targets(
@@ -391,10 +394,13 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
                         [row for row in epoch_threshold_grid_rows if row.get("split") == "test"],
                         title=f"Final test threshold-grid metrics at epoch {epoch:03d}",
                     )
+            last_bce_rows = epoch_bce_rows
+            write_metrics_csv(args.out_dir / "per_species_bce_loss_final.csv", last_bce_rows)
 
     save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features, dataset.metadata_mean, dataset.metadata_std)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Checkpoints: {args.out_dir}")
+    print_final_bce_line(last_bce_rows)
     return best_summary or summarize_epoch_metrics(last_val_metrics, last_test_metrics, best_val, args.epochs)
 
 
@@ -514,6 +520,31 @@ def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch
             }
         )
     return rows
+
+
+def per_target_bce_rows(logits, presence, target_columns, epoch, split):
+    losses = binary_cross_entropy_with_logits_np(logits, presence)
+    rows = []
+    for idx, target in enumerate(target_columns):
+        y_true = presence[:, idx].astype(np.float32)
+        rows.append(
+            {
+                "epoch": epoch,
+                "split": split,
+                "target": target,
+                "n": int(len(y_true)),
+                "positive_n": int(y_true.sum()),
+                "prevalence": float(y_true.mean()) if len(y_true) else math.nan,
+                "bce_loss": float(np.mean(losses[:, idx])) if len(y_true) else math.nan,
+            }
+        )
+    return rows
+
+
+def binary_cross_entropy_with_logits_np(logits, targets):
+    logits = logits.astype(np.float64)
+    targets = targets.astype(np.float64)
+    return np.maximum(logits, 0.0) - logits * targets + np.log1p(np.exp(-np.abs(logits)))
 
 
 def threshold_grid():
@@ -678,6 +709,16 @@ def print_threshold_table(metrics, title):
             f"{row['tp']},{row['tn']},{row['fp']},{row['fn']}",
             flush=True,
         )
+
+
+def print_final_bce_line(rows):
+    if not rows:
+        print("FINAL_PER_SPECIES_BCE none", flush=True)
+        return
+    parts = []
+    for row in rows:
+        parts.append(f"{row['split']}:{row['target']}={format_metric(float(row['bce_loss']))}")
+    print("FINAL_PER_SPECIES_BCE " + " ".join(parts), flush=True)
 
 
 def write_metrics_csv(path, metrics):
