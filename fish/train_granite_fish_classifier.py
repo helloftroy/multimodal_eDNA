@@ -21,31 +21,44 @@ from torch.utils.data import DataLoader, Dataset, random_split
 
 try:
     from train_granite_fish_head import (
-        BACKBONE_EMBED_DIM,
-        DEFAULT_MANIFEST,
-        MODEL_NAME,
-        build_granite_backbone,
-        load_training_rows,
-        pool_encoder_outputs,
-        call_backbone_encoder,
-    )
+    BACKBONE_EMBED_DIM,
+    DEFAULT_METADATA_FEATURES,
+    DEFAULT_MANIFEST,
+    MODEL_NAME,
+    build_granite_backbone,
+    load_training_rows,
+    metadata_vector,
+    pool_encoder_outputs,
+    call_backbone_encoder,
+    resolve_metadata_features,
+)
 except ModuleNotFoundError:
     from fish.train_granite_fish_head import (
         BACKBONE_EMBED_DIM,
+        DEFAULT_METADATA_FEATURES,
         DEFAULT_MANIFEST,
         MODEL_NAME,
         build_granite_backbone,
         load_training_rows,
+        metadata_vector,
         pool_encoder_outputs,
         call_backbone_encoder,
+        resolve_metadata_features,
     )
 
 
 class FishPresenceDataset(Dataset):
-    def __init__(self, rows: list[dict[str, str]], target_columns: list[str], nan_fill_value: float) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, str]],
+        target_columns: list[str],
+        nan_fill_value: float,
+        metadata_features: list[str] | None = None,
+    ) -> None:
         self.rows = rows
         self.target_columns = target_columns
         self.nan_fill_value = nan_fill_value
+        self.metadata_features = metadata_features or []
         if not self.rows:
             raise ValueError("No matched rows found for training.")
         missing = [col for col in target_columns if col not in self.rows[0]]
@@ -61,6 +74,9 @@ class FishPresenceDataset(Dataset):
             data = z["data"].astype(np.float32)
         data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         targets = np.array([1.0 if float(row[col] or 0.0) > 0.0 else 0.0 for col in self.target_columns], dtype=np.float32)
+        if self.metadata_features:
+            metadata = metadata_vector(row, self.metadata_features)
+            return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(targets)
         return torch.from_numpy(data), torch.from_numpy(targets)
 
 
@@ -73,6 +89,9 @@ class GraniteFishClassifier(nn.Module):
         dropout: float = 0.2,
         freeze_backbone: bool = True,
         local_files_only: bool = False,
+        metadata_dim: int = 0,
+        metadata_hidden_dim: int = 64,
+        metadata_embedding_dim: int = 64,
     ) -> None:
         super().__init__()
         self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
@@ -81,9 +100,22 @@ class GraniteFishClassifier(nn.Module):
             for param in self.backbone.parameters():
                 param.requires_grad = False
 
+        self.metadata_encoder = None
+        head_input_dim = BACKBONE_EMBED_DIM
+        if metadata_dim:
+            self.metadata_encoder = nn.Sequential(
+                nn.LayerNorm(metadata_dim),
+                nn.Linear(metadata_dim, metadata_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(metadata_hidden_dim, metadata_embedding_dim),
+                nn.GELU(),
+            )
+            head_input_dim += metadata_embedding_dim
+
         self.head = nn.Sequential(
-            nn.LayerNorm(BACKBONE_EMBED_DIM),
-            nn.Linear(BACKBONE_EMBED_DIM, hidden_dim),
+            nn.LayerNorm(head_input_dim),
+            nn.Linear(head_input_dim, hidden_dim),
             nn.GELU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, hidden_dim // 2),
@@ -92,9 +124,14 @@ class GraniteFishClassifier(nn.Module):
             nn.Linear(hidden_dim // 2, out_dim),
         )
 
-    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+    def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None) -> torch.Tensor:
         outputs = call_backbone_encoder(self.backbone, pixel_values)
         pooled = pool_encoder_outputs(outputs)
+        if self.metadata_encoder is not None:
+            if metadata is None:
+                raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
+            z_meta = self.metadata_encoder(metadata)
+            pooled = torch.cat([pooled, z_meta], dim=1)
         return self.head(pooled)
 
 
@@ -108,7 +145,10 @@ def main() -> None:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
 
-    dataset = FishPresenceDataset(rows, target_columns, args.nan_fill_value)
+    metadata_features = resolve_metadata_features(args, rows)
+    if metadata_features:
+        print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
+    dataset = FishPresenceDataset(rows, target_columns, args.nan_fill_value, metadata_features)
     train_ds, val_ds = split_dataset(dataset, args.val_fraction, args.seed)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
@@ -120,6 +160,9 @@ def main() -> None:
         dropout=args.dropout,
         freeze_backbone=not args.train_backbone,
         local_files_only=args.local_files_only,
+        metadata_dim=len(metadata_features),
+        metadata_hidden_dim=args.metadata_hidden_dim,
+        metadata_embedding_dim=args.metadata_embedding_dim,
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -161,7 +204,7 @@ def main() -> None:
 
         if val_loss < best_val:
             best_val = val_loss
-            save_checkpoint(model, args, args.out_dir / "best_fish_classifier.pt", val_loss, epoch, target_columns)
+            save_checkpoint(model, args, args.out_dir / "best_fish_classifier.pt", val_loss, epoch, target_columns, metadata_features)
             print_metrics_table(epoch_metrics, title=f"Best validation classification metrics at epoch {epoch:03d}")
             write_prediction_csv(
                 args.out_dir / "validation_classification_predictions_best.csv",
@@ -176,7 +219,7 @@ def main() -> None:
         if epoch == args.epochs:
             print_metrics_table(epoch_metrics, title=f"Final validation classification metrics at epoch {epoch:03d}")
 
-    save_checkpoint(model, args, args.out_dir / "last_fish_classifier.pt", best_val, args.epochs, target_columns)
+    save_checkpoint(model, args, args.out_dir / "last_fish_classifier.pt", best_val, args.epochs, target_columns, metadata_features)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Checkpoints: {args.out_dir}")
 
@@ -191,11 +234,13 @@ def run_epoch(
     model.train()
     total_loss = 0.0
     total_n = 0
-    for pixel_values, targets in loader:
+    for batch in loader:
+        pixel_values, metadata, targets = unpack_batch(batch)
         pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
         targets = targets.to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
-        logits = model(pixel_values)
+        logits = model(pixel_values, metadata)
         loss = loss_fn(logits, targets)
         loss.backward()
         optimizer.step()
@@ -216,10 +261,12 @@ def evaluate(
     total_n = 0
     logit_batches = []
     target_batches = []
-    for pixel_values, targets in loader:
+    for batch in loader:
+        pixel_values, metadata, targets = unpack_batch(batch)
         pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
         targets = targets.to(device, non_blocking=True)
-        logits = model(pixel_values)
+        logits = model(pixel_values, metadata)
         loss = loss_fn(logits, targets)
         total_loss += float(loss) * pixel_values.size(0)
         total_n += pixel_values.size(0)
@@ -228,6 +275,14 @@ def evaluate(
     logits_np = np.concatenate(logit_batches, axis=0) if logit_batches else np.empty((0, 0), dtype=np.float32)
     targets_np = np.concatenate(target_batches, axis=0) if target_batches else np.empty((0, 0), dtype=np.float32)
     return total_loss / max(total_n, 1), logits_np, targets_np
+
+
+def unpack_batch(batch):
+    if len(batch) == 3:
+        pixel_values, metadata, targets = batch
+        return pixel_values, metadata, targets
+    pixel_values, targets = batch
+    return pixel_values, None, targets
 
 
 def classification_metrics(
@@ -394,6 +449,7 @@ def save_checkpoint(
     val_loss: float,
     epoch: int,
     target_columns: list[str],
+    metadata_features: list[str],
 ) -> None:
     torch.save(
         {
@@ -406,6 +462,10 @@ def save_checkpoint(
             "task": "presence_absence",
             "nan_fill_value": args.nan_fill_value,
             "local_files_only": args.local_files_only,
+            "include_metadata": args.include_metadata,
+            "metadata_features": metadata_features,
+            "metadata_hidden_dim": args.metadata_hidden_dim,
+            "metadata_embedding_dim": args.metadata_embedding_dim,
         },
         path,
     )
@@ -430,6 +490,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target-columns", nargs="+", help="Target columns for manifests/GF, or scientific names for CRCP/FWC long CSVs.")
     parser.add_argument("--top-n-species", type=int, default=10, help="GF MAXN species targets to choose by event prevalence when --target-columns is omitted.")
     parser.add_argument("--nan-fill-value", type=float, default=0.0, help="Value used for NaN/inf tile pixels before passing tensors to Granite.")
+    parser.add_argument("--include-metadata", action="store_true", help="Enable metadata MLP branch and concatenate it with the satellite embedding.")
+    parser.add_argument("--metadata-features", nargs="+", help="Metadata feature columns/derived features to use. Defaults to fish/tile lat/lon, match gap/distance, and month sin/cos.")
+    parser.add_argument("--metadata-hidden-dim", type=int, default=64)
+    parser.add_argument("--metadata-embedding-dim", type=int, default=64)
     parser.add_argument("--skip-sst-summary", action="store_true", help="Skip matched-tile SST finite/NaN summary.")
     parser.add_argument("--event-id-column", default="REFERENCE")
     parser.add_argument("--year-column", default="YEAR")
