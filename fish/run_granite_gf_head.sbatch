@@ -23,6 +23,7 @@ LR="${LR:-1e-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-1e-4}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
+LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 
 case "${DATASET}" in
   gf|gf_maxn)
@@ -50,12 +51,19 @@ echo "Manifest CSV: ${MANIFEST_CSV}"
 echo "Output dir: ${OUT_DIR}"
 echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
+echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+
+LOCAL_FILE_ARGS=()
+if [ "${LOCAL_FILES_ONLY}" = "1" ]; then
+  LOCAL_FILE_ARGS=(--local-files-only)
+fi
 
 "${PYTHON_BIN}" train_granite_fish_head.py \
   --manifest-csv "${MANIFEST_CSV}" \
   --out-dir "${OUT_DIR}" \
   --model-name "${MODEL_NAME}" \
+  "${LOCAL_FILE_ARGS[@]}" \
   --epochs "${EPOCHS}" \
   --batch-size "${BATCH_SIZE}" \
   --num-workers "${NUM_WORKERS}" \

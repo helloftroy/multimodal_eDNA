@@ -118,6 +118,7 @@ class GraniteFishRegressor(nn.Module):
         hidden_dim: int = 256,
         dropout: float = 0.2,
         freeze_backbone: bool = True,
+        local_files_only: bool = False,
     ) -> None:
         super().__init__()
         try:
@@ -128,7 +129,11 @@ class GraniteFishRegressor(nn.Module):
                 "  pip install torch transformers accelerate\n"
             ) from exc
 
-        self.backbone = AutoModel.from_pretrained(model_name, trust_remote_code=True)
+        self.backbone = AutoModel.from_pretrained(
+            model_name,
+            trust_remote_code=True,
+            local_files_only=local_files_only,
+        )
         if freeze_backbone:
             for param in self.backbone.parameters():
                 param.requires_grad = False
@@ -172,6 +177,7 @@ def main() -> None:
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         freeze_backbone=not args.train_backbone,
+        local_files_only=args.local_files_only,
     ).to(device)
 
     optimizer = torch.optim.AdamW(
@@ -659,6 +665,7 @@ def save_checkpoint(
             "head_architecture": "LayerNorm -> Linear -> GELU -> Dropout -> Linear -> GELU -> Dropout -> Linear",
             "target_transform": args.target_transform,
             "nan_fill_value": args.nan_fill_value,
+            "local_files_only": args.local_files_only,
         },
         path,
     )
@@ -736,6 +743,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tile-progress-every", type=int, default=100000, help="Print progress every N tile files while building raw fish/tile matches; 0 disables progress.")
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "model_runs" / "granite_top3_head")
     parser.add_argument("--model-name", default=MODEL_NAME)
+    parser.add_argument("--local-files-only", action="store_true", help="Load the Hugging Face model from local cache/path only; do not try network access.")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-4)
