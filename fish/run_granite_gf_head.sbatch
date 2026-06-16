@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=granite_gf_head
-#SBATCH --partition=gpu
+#SBATCH --partition=gpu-a100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
