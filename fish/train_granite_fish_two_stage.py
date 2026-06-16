@@ -51,25 +51,32 @@ class FishTwoStageDataset(Dataset):
         target_columns: list[str],
         nan_fill_value: float,
         metadata_features: list[str] | None = None,
+        metadata_only: bool = False,
     ) -> None:
         self.rows = rows
         self.target_columns = target_columns
         self.nan_fill_value = nan_fill_value
         self.metadata_features = metadata_features or []
+        self.metadata_only = metadata_only
         if not rows:
             raise ValueError("No matched rows found for training.")
+        if self.metadata_only and not self.metadata_features:
+            raise ValueError("--metadata-only requires metadata features. Use --include-metadata or omit both flags.")
 
     def __len__(self) -> int:
         return len(self.rows)
 
     def __getitem__(self, idx: int):
         row = self.rows[idx]
-        with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
-            data = z["data"].astype(np.float32)
-        data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         counts = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
         presence = (counts > 0.0).astype(np.float32)
         log_abundance = np.log1p(np.maximum(counts, 0.0)).astype(np.float32)
+        if self.metadata_only:
+            metadata = metadata_vector(row, self.metadata_features)
+            return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(presence), torch.from_numpy(log_abundance)
+        with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+            data = z["data"].astype(np.float32)
+        data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         if self.metadata_features:
             metadata = metadata_vector(row, self.metadata_features)
             return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(presence), torch.from_numpy(log_abundance)
@@ -88,16 +95,20 @@ class GraniteFishTwoStage(nn.Module):
         metadata_dim: int = 0,
         metadata_hidden_dim: int = 64,
         metadata_embedding_dim: int = 64,
+        metadata_only: bool = False,
     ) -> None:
         super().__init__()
-        self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
-        print(load_summary, flush=True)
-        if freeze_backbone:
-            for param in self.backbone.parameters():
-                param.requires_grad = False
+        self.metadata_only = metadata_only
+        self.backbone = None
+        if not self.metadata_only:
+            self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
+            print(load_summary, flush=True)
+            if freeze_backbone:
+                for param in self.backbone.parameters():
+                    param.requires_grad = False
 
         self.metadata_encoder = None
-        head_input_dim = BACKBONE_EMBED_DIM
+        head_input_dim = 0 if self.metadata_only else BACKBONE_EMBED_DIM
         if metadata_dim:
             self.metadata_encoder = nn.Sequential(
                 nn.LayerNorm(metadata_dim),
@@ -108,6 +119,8 @@ class GraniteFishTwoStage(nn.Module):
                 nn.GELU(),
             )
             head_input_dim += metadata_embedding_dim
+        if self.metadata_only and self.metadata_encoder is None:
+            raise ValueError("Metadata-only model requires metadata_dim > 0.")
 
         def make_head():
             return nn.Sequential(
@@ -125,12 +138,17 @@ class GraniteFishTwoStage(nn.Module):
         self.abundance_head = make_head()
 
     def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
-        outputs = call_backbone_encoder(self.backbone, pixel_values)
-        pooled = pool_encoder_outputs(outputs)
-        if self.metadata_encoder is not None:
+        if self.metadata_only:
             if metadata is None:
                 raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
-            pooled = torch.cat([pooled, self.metadata_encoder(metadata)], dim=1)
+            pooled = self.metadata_encoder(metadata)
+        else:
+            outputs = call_backbone_encoder(self.backbone, pixel_values)
+            pooled = pool_encoder_outputs(outputs)
+            if self.metadata_encoder is not None:
+                if metadata is None:
+                    raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
+                pooled = torch.cat([pooled, self.metadata_encoder(metadata)], dim=1)
         return self.presence_head(pooled), self.abundance_head(pooled)
 
 
@@ -144,17 +162,22 @@ def main() -> None:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
 
+    if args.metadata_only:
+        args.include_metadata = True
+
     print(
         "Training one multi-target two-stage model with "
         f"presence_logits shape [batch, {len(target_columns)}] and "
         f"abundance_preds shape [batch, {len(target_columns)}].",
         flush=True,
     )
+    if args.metadata_only:
+        print("Metadata-only mode enabled: skipping Granite backbone and tile tensors during training.", flush=True)
     metadata_features = resolve_metadata_features(args, rows)
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
 
-    dataset = FishTwoStageDataset(rows, target_columns, args.nan_fill_value, metadata_features)
+    dataset = FishTwoStageDataset(rows, target_columns, args.nan_fill_value, metadata_features, metadata_only=args.metadata_only)
     train_ds, val_ds, test_ds = split_dataset(dataset, args.val_fraction, args.test_fraction, args.seed)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
@@ -171,6 +194,7 @@ def main() -> None:
         metadata_dim=len(metadata_features),
         metadata_hidden_dim=args.metadata_hidden_dim,
         metadata_embedding_dim=args.metadata_embedding_dim,
+        metadata_only=args.metadata_only,
     ).to(device)
 
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
@@ -558,6 +582,7 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "nan_fill_value": args.nan_fill_value,
             "local_files_only": args.local_files_only,
             "include_metadata": args.include_metadata,
+            "metadata_only": args.metadata_only,
             "metadata_features": metadata_features,
             "val_fraction": args.val_fraction,
             "test_fraction": args.test_fraction,
@@ -586,6 +611,7 @@ def parse_args():
     parser.add_argument("--top-n-species", type=int, default=10)
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
     parser.add_argument("--include-metadata", action="store_true")
+    parser.add_argument("--metadata-only", action="store_true", help="Train the two-stage heads from metadata only; skip Granite and tile tensors.")
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--metadata-hidden-dim", type=int, default=64)
     parser.add_argument("--metadata-embedding-dim", type=int, default=64)

@@ -25,21 +25,34 @@ VAL_FRACTION="${VAL_FRACTION:-0.2}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 INCLUDE_METADATA="${INCLUDE_METADATA:-0}"
+METADATA_ONLY="${METADATA_ONLY:-0}"
 ABUNDANCE_LOSS_WEIGHT="${ABUNDANCE_LOSS_WEIGHT:-1.0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
   gf|gf_maxn)
     MANIFEST_CSV="${MANIFEST_CSV:-gf_maxn_top10_granite_manifest.csv}"
-    OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_two_stage}"
+    if [ "${METADATA_ONLY}" = "1" ]; then
+      OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_two_stage_metadata_only}"
+    else
+      OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_two_stage}"
+    fi
     ;;
   fwc|fwc_fim)
     MANIFEST_CSV="${MANIFEST_CSV:-fwc_fim_top3_granite_manifest.csv}"
-    OUT_DIR="${OUT_DIR:-model_runs/granite_fwc_fim_top3_two_stage}"
+    if [ "${METADATA_ONLY}" = "1" ]; then
+      OUT_DIR="${OUT_DIR:-model_runs/granite_fwc_fim_top3_two_stage_metadata_only}"
+    else
+      OUT_DIR="${OUT_DIR:-model_runs/granite_fwc_fim_top3_two_stage}"
+    fi
     ;;
   crcp|crcp_long)
     MANIFEST_CSV="${MANIFEST_CSV:-crcp_top3_granite_manifest.csv}"
-    OUT_DIR="${OUT_DIR:-model_runs/granite_crcp_top3_two_stage}"
+    if [ "${METADATA_ONLY}" = "1" ]; then
+      OUT_DIR="${OUT_DIR:-model_runs/granite_crcp_top3_two_stage_metadata_only}"
+    else
+      OUT_DIR="${OUT_DIR:-model_runs/granite_crcp_top3_two_stage}"
+    fi
     ;;
   *)
     echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp." >&2
@@ -56,6 +69,7 @@ echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "Include metadata: ${INCLUDE_METADATA}"
+echo "Metadata only: ${METADATA_ONLY}"
 echo "Abundance loss weight: ${ABUNDANCE_LOSS_WEIGHT}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -67,6 +81,9 @@ fi
 METADATA_ARGS=()
 if [ "${INCLUDE_METADATA}" = "1" ]; then
   METADATA_ARGS=(--include-metadata)
+fi
+if [ "${METADATA_ONLY}" = "1" ]; then
+  METADATA_ARGS=(--metadata-only)
 fi
 
 "${PYTHON_BIN}" train_granite_fish_two_stage.py \
