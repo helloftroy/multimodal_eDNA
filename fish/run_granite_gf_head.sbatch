@@ -14,9 +14,8 @@ echo "Job started: $(date)"
 echo "Host: $(hostname)"
 echo "Working directory: $(pwd)"
 
+DATASET="${1:-${DATASET:-gf}}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-MANIFEST_CSV="${MANIFEST_CSV:-gf_maxn_top10_granite_manifest.csv}"
-OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_head}"
 EPOCHS="${EPOCHS:-20}"
 BATCH_SIZE="${BATCH_SIZE:-16}"
 NUM_WORKERS="${NUM_WORKERS:-4}"
@@ -25,8 +24,28 @@ WEIGHT_DECAY="${WEIGHT_DECAY:-1e-4}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 
+case "${DATASET}" in
+  gf|gf_maxn)
+    MANIFEST_CSV="${MANIFEST_CSV:-gf_maxn_top10_granite_manifest.csv}"
+    OUT_DIR="${OUT_DIR:-model_runs/granite_gf_top10_head}"
+    ;;
+  fwc|fwc_fim)
+    MANIFEST_CSV="${MANIFEST_CSV:-fwc_fim_top3_granite_manifest.csv}"
+    OUT_DIR="${OUT_DIR:-model_runs/granite_fwc_fim_top3_head}"
+    ;;
+  crcp|crcp_long)
+    MANIFEST_CSV="${MANIFEST_CSV:-crcp_top3_granite_manifest.csv}"
+    OUT_DIR="${OUT_DIR:-model_runs/granite_crcp_top3_head}"
+    ;;
+  *)
+    echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp." >&2
+    exit 2
+    ;;
+esac
+
 echo "Python: ${PYTHON_BIN}"
 "${PYTHON_BIN}" --version
+echo "Dataset: ${DATASET}"
 echo "Manifest CSV: ${MANIFEST_CSV}"
 echo "Output dir: ${OUT_DIR}"
 echo "Epochs: ${EPOCHS}"

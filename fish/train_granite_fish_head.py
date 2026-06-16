@@ -45,6 +45,11 @@ CRCP_DEFAULT_SPECIES = [
     ("Thalassoma bifasciatum", "bluehead"),
     ("Stegastes partitus", "bicolor_damselfish"),
 ]
+FWC_FIM_DEFAULT_SPECIES = [
+    ("Eucinostomus spp.", "eucinostomus"),
+    ("Lagodon rhomboides", "pinfish"),
+    ("Callinectes sapidus", "blue_crab"),
+]
 
 
 @dataclass
@@ -271,6 +276,8 @@ def build_manifest_from_fish_csv(args: argparse.Namespace) -> tuple[list[dict[st
         return rows, args.target_columns or infer_manifest_target_columns(rows)
     if dataset_type == "gf_maxn":
         events, target_columns = load_gf_maxn_events(args.fish_csv, args)
+    elif dataset_type == "fwc_fim":
+        events, target_columns = load_fwc_fim_events(args.fish_csv, args)
     elif dataset_type == "crcp_long":
         events, target_columns = load_crcp_long_events(args.fish_csv, args)
     else:
@@ -294,6 +301,8 @@ def infer_fish_csv_type(header: list[str]) -> str:
         return "manifest"
     if GF_METADATA_COLUMNS.issubset(header_set):
         return "gf_maxn"
+    if {"Sampling_Date_UTC", "Latitude", "Longitude", "Scientificname", "TotalNum", "Reference"}.issubset(header_set):
+        return "fwc_fim"
     if {"time", "latitude", "longitude", "SCIENTIFIC_NAME", "NUM"}.issubset(header_set):
         return "crcp_long"
     raise ValueError("Could not infer fish CSV type; pass --dataset-type.")
@@ -391,6 +400,44 @@ def load_crcp_long_events(path: Path, args: argparse.Namespace) -> tuple[list[Fi
             if target:
                 event.targets[target] += num
     return list(by_key.values()), target_columns
+
+
+def load_fwc_fim_events(path: Path, args: argparse.Namespace) -> tuple[list[FishEvent], list[str]]:
+    species_pairs = FWC_FIM_DEFAULT_SPECIES
+    if args.target_columns:
+        species_pairs = [(name, sanitize_target_name(name)) for name in args.target_columns]
+    species_to_target = dict(species_pairs)
+    target_columns = [target for _, target in species_pairs]
+    by_ref: dict[str, FishEvent] = {}
+
+    with path.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            try:
+                event_time = datetime.fromisoformat(row["Sampling_Date_UTC"]).replace(tzinfo=timezone.utc)
+                lat = float(row["Latitude"])
+                lon = float(row["Longitude"])
+                total = parse_float(row.get("TotalNum", "0"))
+            except (KeyError, ValueError):
+                continue
+
+            ref = row.get("Reference", "")
+            event = by_ref.get(ref)
+            if event is None:
+                event = FishEvent(
+                    event_id=ref,
+                    time=event_time,
+                    lat=lat,
+                    lon=lon,
+                    targets={col: 0.0 for col in target_columns},
+                    metadata={"gear": row.get("Gear", "")},
+                )
+                by_ref[ref] = event
+
+            target = species_to_target.get(row.get("Scientificname", "").strip())
+            if target:
+                event.targets[target] += total
+    return list(by_ref.values()), target_columns
 
 
 def load_tiles(tile_dirs: list[Path], progress_every: int = 100000) -> list[Tile]:
@@ -670,7 +717,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest-csv", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--fish-csv", type=Path, help="Raw fish CSV or manifest CSV. Overrides --manifest-csv when provided.")
-    parser.add_argument("--dataset-type", choices=["auto", "manifest", "gf_maxn", "crcp_long"], default="auto")
+    parser.add_argument("--dataset-type", choices=["auto", "manifest", "gf_maxn", "fwc_fim", "crcp_long"], default="auto")
     parser.add_argument("--tiles-dir", type=Path, action="append", help="Tile root to search. May be repeated; defaults to tiles, tiles 2, tiles 3, and tiles 4 when present.")
     parser.add_argument("--matched-manifest-csv", type=Path, help="Optional path to save the matched fish/tile table used for training.")
     parser.add_argument("--prepare-only", action="store_true", help="Build/load training rows, optionally write --matched-manifest-csv, then exit before model training.")
