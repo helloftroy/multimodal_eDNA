@@ -315,15 +315,52 @@ def main() -> None:
 
     best_val = math.inf
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    metrics_rows: list[dict[str, object]] = []
 
     for epoch in range(1, args.epochs + 1):
         train_loss = run_epoch(model, train_loader, loss_fn, optimizer, device)
-        val_loss = evaluate(model, val_loader, loss_fn, device)
-        print(f"epoch {epoch:03d} train_loss={train_loss:.5f} val_loss={val_loss:.5f}", flush=True)
+        val_loss, val_preds, val_targets = evaluate(model, val_loader, loss_fn, device)
+        epoch_metrics = regression_metrics(
+            val_targets,
+            val_preds,
+            target_columns,
+            epoch=epoch,
+            split="val",
+            target_transform=args.target_transform,
+        )
+        metrics_rows.extend(epoch_metrics)
+        mean_log_r2 = mean_metric(epoch_metrics, "r2", space="transformed")
+        mean_raw_r2 = mean_metric(epoch_metrics, "r2", space="raw")
+        mean_log_rmse = mean_metric(epoch_metrics, "rmse", space="transformed")
+        print(
+            f"epoch {epoch:03d} train_loss={train_loss:.5f} val_loss={val_loss:.5f} "
+            f"val_r2_log={format_metric(mean_log_r2)} val_r2_raw={format_metric(mean_raw_r2)} "
+            f"val_rmse_log={format_metric(mean_log_rmse)}",
+            flush=True,
+        )
+        write_metrics_csv(args.out_dir / "validation_metrics_by_epoch.csv", metrics_rows)
+        write_prediction_csv(
+            args.out_dir / "validation_predictions_last.csv",
+            val_ds,
+            rows,
+            target_columns,
+            val_targets,
+            val_preds,
+            args.target_transform,
+        )
 
         if val_loss < best_val:
             best_val = val_loss
             save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch, target_columns)
+            write_prediction_csv(
+                args.out_dir / "validation_predictions_best.csv",
+                val_ds,
+                rows,
+                target_columns,
+                val_targets,
+                val_preds,
+                args.target_transform,
+            )
 
     save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs, target_columns)
     print(f"Best validation loss: {best_val:.5f}")
@@ -711,10 +748,17 @@ def run_epoch(
 
 
 @torch.no_grad()
-def evaluate(model: nn.Module, loader: DataLoader, loss_fn: nn.Module, device: torch.device) -> float:
+def evaluate(
+    model: nn.Module,
+    loader: DataLoader,
+    loss_fn: nn.Module,
+    device: torch.device,
+) -> tuple[float, np.ndarray, np.ndarray]:
     model.eval()
     total_loss = 0.0
     total_n = 0
+    pred_batches = []
+    target_batches = []
     for pixel_values, targets in loader:
         pixel_values = pixel_values.to(device, non_blocking=True)
         targets = targets.to(device, non_blocking=True)
@@ -722,7 +766,133 @@ def evaluate(model: nn.Module, loader: DataLoader, loss_fn: nn.Module, device: t
         loss = loss_fn(preds, targets)
         total_loss += float(loss) * pixel_values.size(0)
         total_n += pixel_values.size(0)
-    return total_loss / max(total_n, 1)
+        pred_batches.append(preds.detach().cpu().numpy())
+        target_batches.append(targets.detach().cpu().numpy())
+    preds_np = np.concatenate(pred_batches, axis=0) if pred_batches else np.empty((0, 0), dtype=np.float32)
+    targets_np = np.concatenate(target_batches, axis=0) if target_batches else np.empty((0, 0), dtype=np.float32)
+    return total_loss / max(total_n, 1), preds_np, targets_np
+
+
+def regression_metrics(
+    targets: np.ndarray,
+    preds: np.ndarray,
+    target_columns: list[str],
+    epoch: int,
+    split: str,
+    target_transform: str,
+) -> list[dict[str, object]]:
+    rows = []
+    for space, y_true, y_pred in metric_spaces(targets, preds, target_transform):
+        for idx, target in enumerate(target_columns):
+            true_col = y_true[:, idx]
+            pred_col = y_pred[:, idx]
+            residual = pred_col - true_col
+            rmse = float(np.sqrt(np.mean(residual ** 2)))
+            mae = float(np.mean(np.abs(residual)))
+            ss_res = float(np.sum(residual ** 2))
+            ss_tot = float(np.sum((true_col - np.mean(true_col)) ** 2))
+            r2 = math.nan if ss_tot == 0.0 else 1.0 - ss_res / ss_tot
+            rows.append(
+                {
+                    "epoch": epoch,
+                    "split": split,
+                    "space": space,
+                    "target": target,
+                    "n": int(len(true_col)),
+                    "r2": r2,
+                    "rmse": rmse,
+                    "mae": mae,
+                    "mean_observed": float(np.mean(true_col)),
+                    "mean_predicted": float(np.mean(pred_col)),
+                }
+            )
+    return rows
+
+
+def metric_spaces(
+    targets: np.ndarray,
+    preds: np.ndarray,
+    target_transform: str,
+) -> list[tuple[str, np.ndarray, np.ndarray]]:
+    spaces = [("transformed", targets, preds)]
+    if target_transform == "log1p":
+        spaces.append(("raw", np.expm1(targets), np.maximum(0.0, np.expm1(preds))))
+    return spaces
+
+
+def mean_metric(metrics: list[dict[str, object]], metric: str, space: str) -> float:
+    values = [float(row[metric]) for row in metrics if row["space"] == space and math.isfinite(float(row[metric]))]
+    return float(np.mean(values)) if values else math.nan
+
+
+def format_metric(value: float) -> str:
+    return "nan" if not math.isfinite(value) else f"{value:.4f}"
+
+
+def write_metrics_csv(path: Path, metrics: list[dict[str, object]]) -> None:
+    if not metrics:
+        return
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(metrics[0]))
+        writer.writeheader()
+        writer.writerows(metrics)
+
+
+def write_prediction_csv(
+    path: Path,
+    val_ds: Dataset,
+    source_rows: list[dict[str, str]],
+    target_columns: list[str],
+    targets: np.ndarray,
+    preds: np.ndarray,
+    target_transform: str,
+) -> None:
+    indices = list(getattr(val_ds, "indices", range(len(targets))))
+    fieldnames = [
+        "row_index",
+        "fish_event_id",
+        "tile_path",
+        "tile_date",
+        "fish_time",
+        "target",
+        "observed_transformed",
+        "predicted_transformed",
+        "residual_transformed",
+    ]
+    include_raw = target_transform == "log1p"
+    if include_raw:
+        fieldnames.extend(["observed_raw", "predicted_raw", "residual_raw"])
+
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for out_i, row_index in enumerate(indices):
+            source = source_rows[int(row_index)]
+            for target_i, target in enumerate(target_columns):
+                observed = float(targets[out_i, target_i])
+                predicted = float(preds[out_i, target_i])
+                row = {
+                    "row_index": int(row_index),
+                    "fish_event_id": source.get("fish_event_id", ""),
+                    "tile_path": source.get("tile_path", ""),
+                    "tile_date": source.get("tile_date", ""),
+                    "fish_time": source.get("fish_time", ""),
+                    "target": target,
+                    "observed_transformed": observed,
+                    "predicted_transformed": predicted,
+                    "residual_transformed": predicted - observed,
+                }
+                if include_raw:
+                    observed_raw = float(np.expm1(observed))
+                    predicted_raw = float(max(0.0, np.expm1(predicted)))
+                    row.update(
+                        {
+                            "observed_raw": observed_raw,
+                            "predicted_raw": predicted_raw,
+                            "residual_raw": predicted_raw - observed_raw,
+                        }
+                    )
+                writer.writerow(row)
 
 
 def call_backbone_encoder(backbone: nn.Module, pixel_values: torch.Tensor):
