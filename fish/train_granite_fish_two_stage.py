@@ -164,6 +164,7 @@ def main() -> None:
 
     if args.metadata_only:
         args.include_metadata = True
+    run_threshold_optimization = args.optimize_thresholds and not args.skip_threshold_optimization
 
     print(
         "Training one multi-target two-stage model with "
@@ -173,6 +174,8 @@ def main() -> None:
     )
     if args.metadata_only:
         print("Metadata-only mode enabled: skipping Granite backbone and tile tensors during training.", flush=True)
+    if run_threshold_optimization:
+        print("Threshold optimization enabled: validation F1 thresholds will be swept and applied to the test set.", flush=True)
     metadata_features = resolve_metadata_features(args, rows)
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
@@ -213,8 +216,11 @@ def main() -> None:
         probs = sigmoid_np(logits)
         epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch, split="val")
         metrics_rows.extend(epoch_metrics)
-        val_thresholds = optimize_thresholds_by_f1(presence, probs, target_columns, epoch)
-        epoch_threshold_rows = [{**row, "epoch": epoch, "split": "val"} for row in val_thresholds]
+        val_thresholds = []
+        epoch_threshold_rows = []
+        if run_threshold_optimization:
+            val_thresholds = optimize_thresholds_by_f1(presence, probs, target_columns, epoch)
+            epoch_threshold_rows = [{**row, "epoch": epoch, "split": "val"} for row in val_thresholds]
 
         test_metrics = []
         test_threshold_metrics = []
@@ -224,16 +230,17 @@ def main() -> None:
             test_probs = sigmoid_np(test_logits)
             test_metrics = two_stage_metrics(test_presence, test_probs, test_log_true, test_log_pred, target_columns, epoch, split="test")
             metrics_rows.extend(test_metrics)
-            thresholds_by_target = {row["target"]: float(row["threshold"]) for row in val_thresholds}
-            test_threshold_metrics = threshold_metrics_at_targets(
-                test_presence,
-                test_probs,
-                thresholds_by_target,
-                target_columns,
-                epoch,
-                split="test",
-            )
-            epoch_threshold_rows.extend(test_threshold_metrics)
+            if run_threshold_optimization:
+                thresholds_by_target = {row["target"]: float(row["threshold"]) for row in val_thresholds}
+                test_threshold_metrics = threshold_metrics_at_targets(
+                    test_presence,
+                    test_probs,
+                    thresholds_by_target,
+                    target_columns,
+                    epoch,
+                    split="test",
+                )
+                epoch_threshold_rows.extend(test_threshold_metrics)
             write_prediction_csv(args.out_dir / "test_two_stage_predictions_last.csv", test_ds, rows, target_columns, test_presence, test_probs, test_log_true, test_log_pred)
 
         threshold_rows.extend(epoch_threshold_rows)
@@ -241,45 +248,52 @@ def main() -> None:
         mean_auprc = mean_metric(epoch_metrics, "auprc")
         mean_r2_pos = mean_metric(epoch_metrics, "r2_log_positive")
         mean_rmse_pos = mean_metric(epoch_metrics, "rmse_log_positive")
-        mean_test_f1 = mean_metric(test_threshold_metrics, "f1") if test_threshold_metrics else math.nan
-        mean_test_precision = mean_metric(test_threshold_metrics, "precision") if test_threshold_metrics else math.nan
-        mean_test_recall = mean_metric(test_threshold_metrics, "recall") if test_threshold_metrics else math.nan
-        mean_test_accuracy = mean_metric(test_threshold_metrics, "accuracy") if test_threshold_metrics else math.nan
-        print(
+        message = (
             f"epoch {epoch:03d} train_loss={train_loss:.5f} train_cls={train_cls:.5f} train_abund={train_abund:.5f} "
             f"val_loss={val_loss:.5f} val_cls={val_cls_loss:.5f} val_abund={val_abund_loss:.5f} "
             f"val_auroc={format_metric(mean_auc)} val_auprc={format_metric(mean_auprc)} "
-            f"val_r2_log_pos={format_metric(mean_r2_pos)} val_rmse_log_pos={format_metric(mean_rmse_pos)} "
-            f"test_f1_opt={format_metric(mean_test_f1)} test_precision_opt={format_metric(mean_test_precision)} "
-            f"test_recall_opt={format_metric(mean_test_recall)} test_accuracy_opt={format_metric(mean_test_accuracy)}",
-            flush=True,
+            f"val_r2_log_pos={format_metric(mean_r2_pos)} val_rmse_log_pos={format_metric(mean_rmse_pos)}"
         )
+        if run_threshold_optimization:
+            mean_test_f1 = mean_metric(test_threshold_metrics, "f1") if test_threshold_metrics else math.nan
+            mean_test_precision = mean_metric(test_threshold_metrics, "precision") if test_threshold_metrics else math.nan
+            mean_test_recall = mean_metric(test_threshold_metrics, "recall") if test_threshold_metrics else math.nan
+            mean_test_accuracy = mean_metric(test_threshold_metrics, "accuracy") if test_threshold_metrics else math.nan
+            message += (
+                f" test_f1_opt={format_metric(mean_test_f1)} test_precision_opt={format_metric(mean_test_precision)} "
+                f"test_recall_opt={format_metric(mean_test_recall)} test_accuracy_opt={format_metric(mean_test_accuracy)}"
+            )
+        print(message, flush=True)
         write_metrics_csv(args.out_dir / "two_stage_metrics_by_epoch.csv", metrics_rows)
         write_metrics_csv(args.out_dir / "validation_two_stage_metrics_by_epoch.csv", [row for row in metrics_rows if row.get("split") == "val"])
-        write_metrics_csv(args.out_dir / "two_stage_threshold_metrics_by_epoch.csv", threshold_rows)
-        write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_last.csv", epoch_threshold_rows[: len(val_thresholds)])
-        if test_threshold_metrics:
-            write_metrics_csv(args.out_dir / "test_threshold_metrics_last.csv", test_threshold_metrics)
+        if run_threshold_optimization:
+            write_metrics_csv(args.out_dir / "two_stage_threshold_metrics_by_epoch.csv", threshold_rows)
+            write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_last.csv", epoch_threshold_rows[: len(val_thresholds)])
+            if test_threshold_metrics:
+                write_metrics_csv(args.out_dir / "test_threshold_metrics_last.csv", test_threshold_metrics)
         write_prediction_csv(args.out_dir / "validation_two_stage_predictions_last.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
 
         if val_loss < best_val:
             best_val = val_loss
             save_checkpoint(model, args, args.out_dir / "best_fish_two_stage.pt", val_loss, epoch, target_columns, metadata_features)
             print_metrics_table(epoch_metrics, title=f"Best validation two-stage metrics at epoch {epoch:03d}")
-            print_threshold_table(val_thresholds, title=f"Best validation F1 thresholds at epoch {epoch:03d}")
-            if test_threshold_metrics:
-                print_threshold_table(test_threshold_metrics, title=f"Test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
+            if run_threshold_optimization:
+                print_threshold_table(val_thresholds, title=f"Best validation F1 thresholds at epoch {epoch:03d}")
+                if test_threshold_metrics:
+                    print_threshold_table(test_threshold_metrics, title=f"Test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
             write_prediction_csv(args.out_dir / "validation_two_stage_predictions_best.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
-            write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_best.csv", val_thresholds)
+            if run_threshold_optimization:
+                write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_best.csv", val_thresholds)
             if test_threshold_metrics:
                 write_metrics_csv(args.out_dir / "test_threshold_metrics_best.csv", test_threshold_metrics)
                 write_prediction_csv(args.out_dir / "test_two_stage_predictions_best.csv", test_ds, rows, target_columns, test_presence, test_probs, test_log_true, test_log_pred)
 
         if epoch == args.epochs:
             print_metrics_table(epoch_metrics, title=f"Final validation two-stage metrics at epoch {epoch:03d}")
-            print_threshold_table(val_thresholds, title=f"Final validation F1 thresholds at epoch {epoch:03d}")
-            if test_threshold_metrics:
-                print_threshold_table(test_threshold_metrics, title=f"Final test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
+            if run_threshold_optimization:
+                print_threshold_table(val_thresholds, title=f"Final validation F1 thresholds at epoch {epoch:03d}")
+                if test_threshold_metrics:
+                    print_threshold_table(test_threshold_metrics, title=f"Final test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
 
     save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features)
     print(f"Best validation loss: {best_val:.5f}")
@@ -586,6 +600,8 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "metadata_features": metadata_features,
             "val_fraction": args.val_fraction,
             "test_fraction": args.test_fraction,
+            "optimize_thresholds": args.optimize_thresholds,
+            "skip_threshold_optimization": args.skip_threshold_optimization,
         },
         path,
     )
@@ -640,6 +656,8 @@ def parse_args():
     parser.add_argument("--device")
     parser.add_argument("--train-backbone", action="store_true")
     parser.add_argument("--abundance-loss-weight", type=float, default=1.0)
+    parser.add_argument("--optimize-thresholds", action="store_true", help="Sweep validation F1 thresholds and apply species-specific thresholds to the test set.")
+    parser.add_argument("--skip-threshold-optimization", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args()
 
 

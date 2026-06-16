@@ -26,6 +26,7 @@ MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 INCLUDE_METADATA="${INCLUDE_METADATA:-0}"
 METADATA_ONLY="${METADATA_ONLY:-0}"
+OPTIMIZE_THRESHOLDS="${OPTIMIZE_THRESHOLDS:-0}"
 ABUNDANCE_LOSS_WEIGHT="${ABUNDANCE_LOSS_WEIGHT:-1.0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
@@ -70,6 +71,7 @@ echo "Batch size: ${BATCH_SIZE}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "Include metadata: ${INCLUDE_METADATA}"
 echo "Metadata only: ${METADATA_ONLY}"
+echo "Optimize thresholds: ${OPTIMIZE_THRESHOLDS}"
 echo "Abundance loss weight: ${ABUNDANCE_LOSS_WEIGHT}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -85,6 +87,10 @@ fi
 if [ "${METADATA_ONLY}" = "1" ]; then
   METADATA_ARGS=(--metadata-only)
 fi
+THRESHOLD_ARGS=()
+if [ "${OPTIMIZE_THRESHOLDS}" = "1" ]; then
+  THRESHOLD_ARGS=(--optimize-thresholds)
+fi
 
 "${PYTHON_BIN}" train_granite_fish_two_stage.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -92,6 +98,7 @@ fi
   --model-name "${MODEL_NAME}" \
   "${LOCAL_FILE_ARGS[@]}" \
   "${METADATA_ARGS[@]}" \
+  "${THRESHOLD_ARGS[@]}" \
   --epochs "${EPOCHS}" \
   --batch-size "${BATCH_SIZE}" \
   --num-workers "${NUM_WORKERS}" \
