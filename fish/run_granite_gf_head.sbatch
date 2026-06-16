@@ -25,6 +25,7 @@ VAL_FRACTION="${VAL_FRACTION:-0.2}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 INCLUDE_METADATA="${INCLUDE_METADATA:-0}"
+export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
   gf|gf_maxn)
@@ -54,6 +55,7 @@ echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "Include metadata: ${INCLUDE_METADATA}"
+echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 LOCAL_FILE_ARGS=()

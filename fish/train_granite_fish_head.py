@@ -21,6 +21,7 @@ from collections import defaultdict
 import csv
 import importlib
 import math
+import os
 import random
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
@@ -192,10 +193,20 @@ def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.
         raise SystemExit(
             "huggingface_hub is required to locate the Granite checkpoint. Install with:\n"
             "  pip install huggingface_hub"
-        ) from exc
+    ) from exc
 
     backbone_registry = import_backbone_registry()
-    snapshot_dir = Path(snapshot_download(model_name, local_files_only=local_files_only))
+    try:
+        snapshot_dir = Path(snapshot_download(model_name, local_files_only=local_files_only))
+    except Exception as exc:
+        if local_files_only:
+            raise RuntimeError(
+                "Granite model snapshot was not found in the local Hugging Face cache. "
+                "Run fish/run_granite_cache_model.sbatch on an internet-enabled/service node first, "
+                "or set HF_HOME to the cache directory used when downloading the model. "
+                f"Current HF_HOME={os.environ.get('HF_HOME', '<unset>')}."
+            ) from exc
+        raise
     checkpoint_path = snapshot_dir / "checkpoint.pt"
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Expected Granite checkpoint not found: {checkpoint_path}")
