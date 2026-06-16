@@ -106,6 +106,8 @@ class FishTileDataset(Dataset):
         self.target_transform = target_transform
         self.nan_fill_value = nan_fill_value
         self.metadata_features = metadata_features or []
+        self.metadata_mean: np.ndarray | None = None
+        self.metadata_std: np.ndarray | None = None
         if not self.rows:
             raise ValueError("No matched rows found for training.")
         missing = [col for col in target_columns if col not in self.rows[0]]
@@ -126,9 +128,13 @@ class FishTileDataset(Dataset):
         if self.target_transform == "log1p":
             targets = np.log1p(np.maximum(targets, 0.0))
         if self.metadata_features:
-            metadata = metadata_vector(row, self.metadata_features)
+            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
             return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(targets)
         return torch.from_numpy(data), torch.from_numpy(targets)
+
+    def set_metadata_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
+        self.metadata_mean = mean.astype(np.float32)
+        self.metadata_std = std.astype(np.float32)
 
 
 class GraniteFishRegressor(nn.Module):
@@ -346,6 +352,10 @@ def main() -> None:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
     dataset = FishTileDataset(rows, target_columns, args.target_transform, args.nan_fill_value, metadata_features)
     train_ds, val_ds = split_dataset(dataset, args.val_fraction, args.seed)
+    if metadata_features:
+        metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
+        dataset.set_metadata_normalization(metadata_mean, metadata_std)
+        print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
 
@@ -406,7 +416,7 @@ def main() -> None:
 
         if val_loss < best_val:
             best_val = val_loss
-            save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch, target_columns, metadata_features)
+            save_checkpoint(model, args, args.out_dir / "best_fish_head.pt", val_loss, epoch, target_columns, metadata_features, dataset.metadata_mean, dataset.metadata_std)
             print_metrics_table(epoch_metrics, title=f"Best validation metrics at epoch {epoch:03d}")
             write_prediction_csv(
                 args.out_dir / "validation_predictions_best.csv",
@@ -421,7 +431,7 @@ def main() -> None:
         if epoch == args.epochs:
             print_metrics_table(epoch_metrics, title=f"Final validation metrics at epoch {epoch:03d}")
 
-    save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs, target_columns, metadata_features)
+    save_checkpoint(model, args, args.out_dir / "last_fish_head.pt", best_val, args.epochs, target_columns, metadata_features, dataset.metadata_mean, dataset.metadata_std)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Checkpoints: {args.out_dir}")
 
@@ -800,8 +810,34 @@ def is_derived_metadata_feature(feature: str) -> bool:
     return feature in {"fish_month_sin", "fish_month_cos", "tile_month_sin", "tile_month_cos"}
 
 
-def metadata_vector(row: dict[str, str], metadata_features: list[str]) -> np.ndarray:
-    return np.array([metadata_feature_value(row, feature) for feature in metadata_features], dtype=np.float32)
+def metadata_vector(
+    row: dict[str, str],
+    metadata_features: list[str],
+    metadata_mean: np.ndarray | None = None,
+    metadata_std: np.ndarray | None = None,
+) -> np.ndarray:
+    values = np.array([metadata_feature_value(row, feature) for feature in metadata_features], dtype=np.float32)
+    if metadata_mean is not None and metadata_std is not None:
+        values = (values - metadata_mean) / metadata_std
+    return values
+
+
+def compute_metadata_normalization(
+    rows: list[dict[str, str]],
+    train_indices: list[int],
+    metadata_features: list[str],
+) -> tuple[np.ndarray, np.ndarray]:
+    matrix = np.stack([metadata_vector(rows[int(idx)], metadata_features) for idx in train_indices]).astype(np.float32)
+    mean = matrix.mean(axis=0)
+    std = matrix.std(axis=0)
+    std = np.where(std < 1e-6, 1.0, std).astype(np.float32)
+    return mean.astype(np.float32), std
+
+
+def print_metadata_normalization(metadata_features: list[str], mean: np.ndarray, std: np.ndarray) -> None:
+    print("Metadata standardization: using train split mean/std.", flush=True)
+    for feature, mu, sigma in zip(metadata_features, mean, std):
+        print(f"Metadata standardization: {feature} mean={mu:.6g} std={sigma:.6g}", flush=True)
 
 
 def metadata_feature_value(row: dict[str, str], feature: str) -> float:
@@ -1080,6 +1116,8 @@ def save_checkpoint(
     epoch: int,
     target_columns: list[str],
     metadata_features: list[str],
+    metadata_mean: np.ndarray | None,
+    metadata_std: np.ndarray | None,
 ) -> None:
     torch.save(
         {
@@ -1094,6 +1132,9 @@ def save_checkpoint(
             "local_files_only": args.local_files_only,
             "include_metadata": args.include_metadata,
             "metadata_features": metadata_features,
+            "metadata_standardization": "train_mean_std" if metadata_features else "none",
+            "metadata_mean": metadata_mean.tolist() if metadata_mean is not None else None,
+            "metadata_std": metadata_std.tolist() if metadata_std is not None else None,
             "metadata_hidden_dim": args.metadata_hidden_dim,
             "metadata_embedding_dim": args.metadata_embedding_dim,
         },

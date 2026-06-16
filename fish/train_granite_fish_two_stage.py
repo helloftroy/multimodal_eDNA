@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import math
 import random
 from pathlib import Path
@@ -22,9 +23,11 @@ try:
         MODEL_NAME,
         build_granite_backbone,
         call_backbone_encoder,
+        compute_metadata_normalization,
         load_training_rows,
         metadata_vector,
         pool_encoder_outputs,
+        print_metadata_normalization,
         resolve_metadata_features,
     )
     from train_granite_fish_classifier import auprc, auroc, safe_div, sigmoid_np
@@ -36,9 +39,11 @@ except ModuleNotFoundError:
         MODEL_NAME,
         build_granite_backbone,
         call_backbone_encoder,
+        compute_metadata_normalization,
         load_training_rows,
         metadata_vector,
         pool_encoder_outputs,
+        print_metadata_normalization,
         resolve_metadata_features,
     )
     from fish.train_granite_fish_classifier import auprc, auroc, safe_div, sigmoid_np
@@ -58,6 +63,8 @@ class FishTwoStageDataset(Dataset):
         self.nan_fill_value = nan_fill_value
         self.metadata_features = metadata_features or []
         self.metadata_only = metadata_only
+        self.metadata_mean: np.ndarray | None = None
+        self.metadata_std: np.ndarray | None = None
         if not rows:
             raise ValueError("No matched rows found for training.")
         if self.metadata_only and not self.metadata_features:
@@ -72,15 +79,19 @@ class FishTwoStageDataset(Dataset):
         presence = (counts > 0.0).astype(np.float32)
         log_abundance = np.log1p(np.maximum(counts, 0.0)).astype(np.float32)
         if self.metadata_only:
-            metadata = metadata_vector(row, self.metadata_features)
+            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
             return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(presence), torch.from_numpy(log_abundance)
         with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
             data = z["data"].astype(np.float32)
         data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         if self.metadata_features:
-            metadata = metadata_vector(row, self.metadata_features)
+            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
             return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(presence), torch.from_numpy(log_abundance)
         return torch.from_numpy(data), torch.from_numpy(presence), torch.from_numpy(log_abundance)
+
+    def set_metadata_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
+        self.metadata_mean = mean.astype(np.float32)
+        self.metadata_std = std.astype(np.float32)
 
 
 class GraniteFishTwoStage(nn.Module):
@@ -207,12 +218,18 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
 
+    args.out_dir.mkdir(parents=True, exist_ok=True)
     dataset = FishTwoStageDataset(rows, target_columns, args.nan_fill_value, metadata_features, metadata_only=args.metadata_only)
     train_ds, val_ds, test_ds = split_dataset(dataset, args.val_fraction, args.test_fraction, args.seed)
+    if metadata_features:
+        metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
+        dataset.set_metadata_normalization(metadata_mean, metadata_std)
+        print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
     test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers) if test_ds is not None else None
     print(f"Split sizes: train={len(train_ds)} validation={len(val_ds)} test={len(test_ds) if test_ds is not None else 0}", flush=True)
+    print_split_audit(rows, target_columns, train_ds, val_ds, test_ds, args.out_dir)
 
     model = GraniteFishTwoStage(
         model_name=args.model_name,
@@ -232,11 +249,12 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
     huber_loss = nn.SmoothL1Loss(reduction="none")
 
     best_val = math.inf
-    args.out_dir.mkdir(parents=True, exist_ok=True)
     metrics_rows: list[dict[str, object]] = []
     threshold_rows: list[dict[str, object]] = []
     threshold_grid_rows: list[dict[str, object]] = []
     best_summary: dict[str, object] = {}
+    last_val_metrics = []
+    last_test_metrics = []
 
     for epoch in range(1, args.epochs + 1):
         train_loss, train_cls, train_abund = run_epoch(model, train_loader, bce_loss, huber_loss, optimizer, device, args.abundance_loss_weight)
@@ -244,6 +262,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
         val_loss, val_cls_loss, val_abund_loss, logits, log_abund_pred, presence, log_abund_true = val
         probs = sigmoid_np(logits)
         epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch, split="val")
+        last_val_metrics = epoch_metrics
         metrics_rows.extend(epoch_metrics)
         val_thresholds = []
         epoch_threshold_rows = []
@@ -258,6 +277,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
             _, _, _, test_logits, test_log_pred, test_presence, test_log_true = test
             test_probs = sigmoid_np(test_logits)
             test_metrics = two_stage_metrics(test_presence, test_probs, test_log_true, test_log_pred, target_columns, epoch, split="test")
+            last_test_metrics = test_metrics
             metrics_rows.extend(test_metrics)
             if run_threshold_optimization:
                 thresholds_by_target = {row["target"]: float(row["threshold"]) for row in val_thresholds}
@@ -318,7 +338,7 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
 
         if val_loss < best_val:
             best_val = val_loss
-            save_checkpoint(model, args, args.out_dir / "best_fish_two_stage.pt", val_loss, epoch, target_columns, metadata_features)
+            save_checkpoint(model, args, args.out_dir / "best_fish_two_stage.pt", val_loss, epoch, target_columns, metadata_features, dataset.metadata_mean, dataset.metadata_std)
             print_metrics_table(epoch_metrics, title=f"Best validation two-stage metrics at epoch {epoch:03d}")
             if run_threshold_optimization:
                 print_threshold_table(val_thresholds, title=f"Best validation F1 thresholds at epoch {epoch:03d}")
@@ -351,10 +371,10 @@ def train_model(args, abundance_weight: float, out_dir: Path) -> dict[str, objec
                         title=f"Final test threshold-grid metrics at epoch {epoch:03d}",
                     )
 
-    save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features)
+    save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features, dataset.metadata_mean, dataset.metadata_std)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Checkpoints: {args.out_dir}")
-    return best_summary or summarize_epoch_metrics(epoch_metrics, test_metrics, best_val, args.epochs)
+    return best_summary or summarize_epoch_metrics(last_val_metrics, last_test_metrics, best_val, args.epochs)
 
 
 def run_epoch(model, loader, bce_loss, huber_loss, optimizer, device, abundance_weight: float):
@@ -678,6 +698,50 @@ def write_prediction_csv(path, val_ds, source_rows, target_columns, presence, pr
                 )
 
 
+def print_split_audit(rows, target_columns, train_ds, val_ds, test_ds, out_dir):
+    split_rows = []
+    for split_name, subset in (("train", train_ds), ("validation", val_ds), ("test", test_ds)):
+        if subset is None:
+            continue
+        indices = [int(idx) for idx in getattr(subset, "indices", [])]
+        fingerprint = split_fingerprint(rows, indices, target_columns)
+        print(f"Split audit: {split_name} n={len(indices)} fingerprint={fingerprint}", flush=True)
+        for target in target_columns:
+            values = [float(rows[idx].get(target, "0") or 0.0) for idx in indices]
+            positive_n = sum(1 for value in values if value > 0.0)
+            prevalence = positive_n / len(values) if values else math.nan
+            row = {
+                "split": split_name,
+                "target": target,
+                "n": len(values),
+                "positive_n": positive_n,
+                "prevalence": prevalence,
+            }
+            split_rows.append(row)
+            print(
+                f"Split prevalence: split={split_name} target={target} n={len(values)} "
+                f"positive_n={positive_n} prevalence={format_metric(prevalence)}",
+                flush=True,
+            )
+    write_metrics_csv(out_dir / "split_prevalence.csv", split_rows)
+
+
+def split_fingerprint(rows, indices, target_columns):
+    digest = hashlib.sha256()
+    for idx in indices:
+        row = rows[idx]
+        parts = [
+            str(idx),
+            row.get("fish_event_id", ""),
+            row.get("tile_path", ""),
+            row.get("fish_time", ""),
+        ]
+        parts.extend(row.get(target, "") for target in target_columns)
+        digest.update("\t".join(parts).encode("utf-8", errors="replace"))
+        digest.update(b"\n")
+    return digest.hexdigest()[:16]
+
+
 def summarize_epoch_metrics(val_metrics, test_metrics, best_val_loss, epoch):
     rows = test_metrics or val_metrics
     split = "test" if test_metrics else "val"
@@ -730,7 +794,7 @@ def split_dataset(dataset, val_fraction, test_fraction, seed):
     return splits[0], splits[1], splits[2] if test_n else None
 
 
-def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata_features):
+def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata_features, metadata_mean, metadata_std):
     torch.save(
         {
             "model_name": args.model_name,
@@ -747,6 +811,9 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "include_metadata": args.include_metadata,
             "metadata_only": args.metadata_only,
             "metadata_features": metadata_features,
+            "metadata_standardization": "train_mean_std" if metadata_features else "none",
+            "metadata_mean": metadata_mean.tolist() if metadata_mean is not None else None,
+            "metadata_std": metadata_std.tolist() if metadata_std is not None else None,
             "val_fraction": args.val_fraction,
             "test_fraction": args.test_fraction,
             "optimize_thresholds": args.optimize_thresholds,
