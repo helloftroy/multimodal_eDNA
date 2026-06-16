@@ -188,12 +188,13 @@ def main() -> None:
         metrics_rows.extend(epoch_metrics)
         mean_auc = mean_metric(epoch_metrics, "auroc")
         mean_auprc = mean_metric(epoch_metrics, "auprc")
+        mean_r2_pos = mean_metric(epoch_metrics, "r2_log_positive")
         mean_rmse_pos = mean_metric(epoch_metrics, "rmse_log_positive")
         print(
             f"epoch {epoch:03d} train_loss={train_loss:.5f} train_cls={train_cls:.5f} train_abund={train_abund:.5f} "
             f"val_loss={val_loss:.5f} val_cls={val_cls_loss:.5f} val_abund={val_abund_loss:.5f} "
             f"val_auroc={format_metric(mean_auc)} val_auprc={format_metric(mean_auprc)} "
-            f"val_rmse_log_pos={format_metric(mean_rmse_pos)}",
+            f"val_r2_log_pos={format_metric(mean_r2_pos)} val_rmse_log_pos={format_metric(mean_rmse_pos)}",
             flush=True,
         )
         write_metrics_csv(args.out_dir / "validation_two_stage_metrics_by_epoch.csv", metrics_rows)
@@ -300,6 +301,9 @@ def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch
         y_prob = probs[:, idx]
         positive = y_true == 1
         residual = log_pred[positive, idx] - log_true[positive, idx]
+        ss_res = float(np.sum(residual ** 2)) if len(residual) else math.nan
+        ss_tot = float(np.sum((log_true[positive, idx] - np.mean(log_true[positive, idx])) ** 2)) if len(residual) else math.nan
+        r2_log_positive = math.nan if not len(residual) or ss_tot == 0.0 else 1.0 - ss_res / ss_tot
         rows.append(
             {
                 "epoch": epoch,
@@ -310,6 +314,7 @@ def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch
                 "prevalence": float(y_true.mean()) if len(y_true) else math.nan,
                 "auroc": auroc(y_true, y_prob),
                 "auprc": auprc(y_true, y_prob),
+                "r2_log_positive": r2_log_positive,
                 "rmse_log_positive": float(np.sqrt(np.mean(residual ** 2))) if len(residual) else math.nan,
                 "mae_log_positive": float(np.mean(np.abs(residual))) if len(residual) else math.nan,
                 "mean_observed_log_positive": float(np.mean(log_true[positive, idx])) if positive.any() else math.nan,
@@ -330,11 +335,12 @@ def format_metric(value):
 
 def print_metrics_table(metrics, title):
     print(title, flush=True)
-    print("target,n,positive_n,prevalence,auroc,auprc,rmse_log_positive,mae_log_positive,mean_observed_log_positive,mean_predicted_log_positive", flush=True)
+    print("target,n,positive_n,prevalence,auroc,auprc,r2_log_positive,rmse_log_positive,mae_log_positive,mean_observed_log_positive,mean_predicted_log_positive", flush=True)
     for row in metrics:
         print(
             f"{row['target']},{row['n']},{row['positive_n']},{format_metric(float(row['prevalence']))},"
             f"{format_metric(float(row['auroc']))},{format_metric(float(row['auprc']))},"
+            f"{format_metric(float(row['r2_log_positive']))},"
             f"{format_metric(float(row['rmse_log_positive']))},{format_metric(float(row['mae_log_positive']))},"
             f"{format_metric(float(row['mean_observed_log_positive']))},{format_metric(float(row['mean_predicted_log_positive']))}",
             flush=True,
