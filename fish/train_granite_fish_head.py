@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import csv
+import importlib
 import math
 import random
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,8 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset, random_split
 
 MODEL_NAME = "ibm-granite/granite-geospatial-ocean"
+BACKBONE_NAME = "prithvi_eo_tiny"
+BACKBONE_EMBED_DIM = 512
 DEFAULT_TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
 DEFAULT_MANIFEST = Path(__file__).resolve().parent / "crcp_top3_fish_tile_manifest.csv"
 DEFAULT_TILES_DIRS = [
@@ -121,27 +124,15 @@ class GraniteFishRegressor(nn.Module):
         local_files_only: bool = False,
     ) -> None:
         super().__init__()
-        try:
-            from transformers import AutoModel
-        except ImportError as exc:
-            raise SystemExit(
-                "transformers is required for model training. Install on HPC with something like:\n"
-                "  pip install torch transformers accelerate\n"
-            ) from exc
-
-        self.backbone = AutoModel.from_pretrained(
-            model_name,
-            trust_remote_code=True,
-            local_files_only=local_files_only,
-        )
+        self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
+        print(load_summary, flush=True)
         if freeze_backbone:
             for param in self.backbone.parameters():
                 param.requires_grad = False
 
-        feature_dim = infer_feature_dim(self.backbone)
         self.head = nn.Sequential(
-            nn.LayerNorm(feature_dim),
-            nn.Linear(feature_dim, hidden_dim),
+            nn.LayerNorm(BACKBONE_EMBED_DIM),
+            nn.Linear(BACKBONE_EMBED_DIM, hidden_dim),
             nn.GELU(),
             nn.Dropout(dropout),
             nn.Linear(hidden_dim, hidden_dim // 2),
@@ -151,9 +142,144 @@ class GraniteFishRegressor(nn.Module):
         )
 
     def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
-        outputs = call_backbone(self.backbone, pixel_values)
-        pooled = pool_backbone_outputs(outputs)
+        outputs = call_backbone_encoder(self.backbone, pixel_values)
+        pooled = pool_encoder_outputs(outputs)
         return self.head(pooled)
+
+
+def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.Module, str]:
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as exc:
+        raise SystemExit(
+            "huggingface_hub is required to locate the Granite checkpoint. Install with:\n"
+            "  pip install huggingface_hub"
+        ) from exc
+
+    backbone_registry = import_backbone_registry()
+    snapshot_dir = Path(snapshot_download(model_name, local_files_only=local_files_only))
+    checkpoint_path = snapshot_dir / "checkpoint.pt"
+    if not checkpoint_path.exists():
+        raise FileNotFoundError(f"Expected Granite checkpoint not found: {checkpoint_path}")
+
+    backbone = backbone_registry.build(
+        BACKBONE_NAME,
+        pretrained=False,
+        bands=list(range(17)),
+        in_chans=17,
+        num_frames=1,
+        img_size=(42, 42),
+        patch_size=(1, 2, 2),
+        embed_dim=BACKBONE_EMBED_DIM,
+        depth=12,
+        num_heads=8,
+        mlp_ratio=4,
+    )
+
+    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    raw_state = extract_state_dict(checkpoint)
+    loadable_state, skipped = filter_encoder_state_dict(raw_state, backbone.state_dict())
+    if not loadable_state:
+        raise RuntimeError(
+            "No checkpoint tensors matched the TerraTorch backbone. "
+            "Check checkpoint key prefixes and backbone configuration."
+        )
+    incompatible = backbone.load_state_dict(loadable_state, strict=False)
+    summary = (
+        "Loaded Granite encoder checkpoint "
+        f"from {checkpoint_path}; loaded_tensors={len(loadable_state):,}, "
+        f"skipped_tensors={skipped:,}, missing_keys={len(incompatible.missing_keys):,}, "
+        f"unexpected_keys={len(incompatible.unexpected_keys):,}"
+    )
+    return backbone, summary
+
+
+def import_backbone_registry():
+    try:
+        importlib.import_module("terratorch.models.backbones")
+    except ImportError:
+        pass
+
+    candidates = [
+        "terratorch.registry",
+        "terratorch.models.registry",
+        "terratorch.models.backbones",
+        "terratorch.models.backbones.registry",
+    ]
+    errors = []
+    for module_name in candidates:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError as exc:
+            errors.append(f"{module_name}: {exc}")
+            continue
+        registry = getattr(module, "BACKBONE_REGISTRY", None)
+        if registry is not None:
+            return registry
+    raise SystemExit(
+        "Could not import TerraTorch BACKBONE_REGISTRY. Install TerraTorch and check its registry path.\n"
+        + "\n".join(errors)
+    )
+
+
+def extract_state_dict(checkpoint) -> dict[str, torch.Tensor]:
+    if isinstance(checkpoint, dict):
+        for key in ("state_dict", "model", "model_state_dict", "checkpoint"):
+            value = checkpoint.get(key)
+            if isinstance(value, dict):
+                return value
+        if all(isinstance(value, torch.Tensor) for value in checkpoint.values()):
+            return checkpoint
+    raise ValueError("Could not find a tensor state_dict inside checkpoint.pt")
+
+
+def filter_encoder_state_dict(
+    raw_state: dict[str, torch.Tensor],
+    model_state: dict[str, torch.Tensor],
+) -> tuple[dict[str, torch.Tensor], int]:
+    decoder_markers = (
+        "decoder",
+        "mask_token",
+        "pred",
+        "head",
+        "norm_pix_loss",
+    )
+    loadable = {}
+    skipped = 0
+
+    for raw_key, value in raw_state.items():
+        if not isinstance(value, torch.Tensor):
+            skipped += 1
+            continue
+        if any(marker in raw_key for marker in decoder_markers):
+            skipped += 1
+            continue
+
+        matched_key = None
+        for candidate in checkpoint_key_variants(raw_key):
+            if candidate in model_state and model_state[candidate].shape == value.shape:
+                matched_key = candidate
+                break
+        if matched_key is None:
+            skipped += 1
+            continue
+        loadable[matched_key] = value
+
+    return loadable, skipped
+
+
+def checkpoint_key_variants(raw_key: str) -> list[str]:
+    variants = []
+    queue = [raw_key]
+    removable_prefixes = ("module.", "model.", "backbone.", "encoder.")
+    while queue:
+        key = queue.pop(0)
+        if key not in variants:
+            variants.append(key)
+        for prefix in removable_prefixes:
+            if key.startswith(prefix):
+                queue.append(key.removeprefix(prefix))
+    return variants
 
 
 def main() -> None:
@@ -599,23 +725,37 @@ def evaluate(model: nn.Module, loader: DataLoader, loss_fn: nn.Module, device: t
     return total_loss / max(total_n, 1)
 
 
-def call_backbone(backbone: nn.Module, pixel_values: torch.Tensor):
+def call_backbone_encoder(backbone: nn.Module, pixel_values: torch.Tensor):
+    pixel_values = pixel_values.unsqueeze(2)
     try:
-        return backbone(pixel_values=pixel_values)
-    except TypeError:
         return backbone(pixel_values)
+    except TypeError:
+        try:
+            return backbone(x=pixel_values)
+        except TypeError:
+            return backbone(pixel_values=pixel_values)
 
 
-def pool_backbone_outputs(outputs) -> torch.Tensor:
+def pool_encoder_outputs(outputs) -> torch.Tensor:
+    if isinstance(outputs, dict):
+        for key in ("last_hidden_state", "features", "x", "out"):
+            if key in outputs:
+                outputs = outputs[key]
+                break
+        else:
+            outputs = next(value for value in outputs.values() if isinstance(value, torch.Tensor))
+
     if hasattr(outputs, "pooler_output") and outputs.pooler_output is not None:
         return outputs.pooler_output
     if hasattr(outputs, "last_hidden_state") and outputs.last_hidden_state is not None:
         x = outputs.last_hidden_state
     elif isinstance(outputs, (tuple, list)):
-        x = outputs[0]
+        x = outputs[-1]
     else:
         x = outputs
 
+    if x.ndim == 5:
+        return x.mean(dim=(2, 3, 4))
     if x.ndim == 4:
         return x.mean(dim=(2, 3))
     if x.ndim == 3:
@@ -623,19 +763,6 @@ def pool_backbone_outputs(outputs) -> torch.Tensor:
     if x.ndim == 2:
         return x
     raise RuntimeError(f"Do not know how to pool backbone output with shape {tuple(x.shape)}")
-
-
-def infer_feature_dim(backbone: nn.Module) -> int:
-    config = getattr(backbone, "config", None)
-    for name in ("hidden_size", "hidden_dim", "embed_dim", "encoder_embed_dim"):
-        value = getattr(config, name, None)
-        if isinstance(value, int):
-            return value
-
-    with torch.no_grad():
-        dummy = torch.zeros(1, 17, 42, 42)
-        outputs = call_backbone(backbone, dummy)
-        return int(pool_backbone_outputs(outputs).shape[-1])
 
 
 def split_dataset(dataset: Dataset, val_fraction: float, seed: int) -> tuple[Dataset, Dataset]:
