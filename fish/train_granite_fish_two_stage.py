@@ -144,6 +144,12 @@ def main() -> None:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
 
+    print(
+        "Training one multi-target two-stage model with "
+        f"presence_logits shape [batch, {len(target_columns)}] and "
+        f"abundance_preds shape [batch, {len(target_columns)}].",
+        flush=True,
+    )
     metadata_features = resolve_metadata_features(args, rows)
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
@@ -392,6 +398,7 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "val_loss": val_loss,
             "state_dict": model.state_dict(),
             "task": "presence_then_abundance_if_present",
+            "multi_target": True,
             "abundance_loss": "SmoothL1/Huber on log1p(count), positives only",
             "abundance_loss_weight": args.abundance_loss_weight,
             "nan_fill_value": args.nan_fill_value,

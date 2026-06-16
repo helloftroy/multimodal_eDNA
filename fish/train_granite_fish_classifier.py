@@ -145,6 +145,10 @@ def main() -> None:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
 
+    print(
+        f"Training one multi-target presence classifier with presence_logits shape [batch, {len(target_columns)}].",
+        flush=True,
+    )
     metadata_features = resolve_metadata_features(args, rows)
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
@@ -475,6 +479,7 @@ def save_checkpoint(
             "state_dict": model.state_dict(),
             "head_architecture": "LayerNorm -> Linear -> GELU -> Dropout -> Linear -> GELU -> Dropout -> Linear",
             "task": "presence_absence",
+            "multi_target": True,
             "nan_fill_value": args.nan_fill_value,
             "local_files_only": args.local_files_only,
             "include_metadata": args.include_metadata,
