@@ -155,9 +155,11 @@ def main() -> None:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
 
     dataset = FishTwoStageDataset(rows, target_columns, args.nan_fill_value, metadata_features)
-    train_ds, val_ds = split_dataset(dataset, args.val_fraction, args.seed)
+    train_ds, val_ds, test_ds = split_dataset(dataset, args.val_fraction, args.test_fraction, args.seed)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
+    test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers) if test_ds is not None else None
+    print(f"Split sizes: train={len(train_ds)} validation={len(val_ds)} test={len(test_ds) if test_ds is not None else 0}", flush=True)
 
     model = GraniteFishTwoStage(
         model_name=args.model_name,
@@ -178,36 +180,82 @@ def main() -> None:
     best_val = math.inf
     args.out_dir.mkdir(parents=True, exist_ok=True)
     metrics_rows: list[dict[str, object]] = []
+    threshold_rows: list[dict[str, object]] = []
 
     for epoch in range(1, args.epochs + 1):
         train_loss, train_cls, train_abund = run_epoch(model, train_loader, bce_loss, huber_loss, optimizer, device, args.abundance_loss_weight)
         val = evaluate(model, val_loader, bce_loss, huber_loss, device, args.abundance_loss_weight)
         val_loss, val_cls_loss, val_abund_loss, logits, log_abund_pred, presence, log_abund_true = val
         probs = sigmoid_np(logits)
-        epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch)
+        epoch_metrics = two_stage_metrics(presence, probs, log_abund_true, log_abund_pred, target_columns, epoch, split="val")
         metrics_rows.extend(epoch_metrics)
+        val_thresholds = optimize_thresholds_by_f1(presence, probs, target_columns, epoch)
+        epoch_threshold_rows = [{**row, "epoch": epoch, "split": "val"} for row in val_thresholds]
+
+        test_metrics = []
+        test_threshold_metrics = []
+        if test_loader is not None:
+            test = evaluate(model, test_loader, bce_loss, huber_loss, device, args.abundance_loss_weight)
+            _, _, _, test_logits, test_log_pred, test_presence, test_log_true = test
+            test_probs = sigmoid_np(test_logits)
+            test_metrics = two_stage_metrics(test_presence, test_probs, test_log_true, test_log_pred, target_columns, epoch, split="test")
+            metrics_rows.extend(test_metrics)
+            thresholds_by_target = {row["target"]: float(row["threshold"]) for row in val_thresholds}
+            test_threshold_metrics = threshold_metrics_at_targets(
+                test_presence,
+                test_probs,
+                thresholds_by_target,
+                target_columns,
+                epoch,
+                split="test",
+            )
+            epoch_threshold_rows.extend(test_threshold_metrics)
+            write_prediction_csv(args.out_dir / "test_two_stage_predictions_last.csv", test_ds, rows, target_columns, test_presence, test_probs, test_log_true, test_log_pred)
+
+        threshold_rows.extend(epoch_threshold_rows)
         mean_auc = mean_metric(epoch_metrics, "auroc")
         mean_auprc = mean_metric(epoch_metrics, "auprc")
         mean_r2_pos = mean_metric(epoch_metrics, "r2_log_positive")
         mean_rmse_pos = mean_metric(epoch_metrics, "rmse_log_positive")
+        mean_test_f1 = mean_metric(test_threshold_metrics, "f1") if test_threshold_metrics else math.nan
+        mean_test_precision = mean_metric(test_threshold_metrics, "precision") if test_threshold_metrics else math.nan
+        mean_test_recall = mean_metric(test_threshold_metrics, "recall") if test_threshold_metrics else math.nan
+        mean_test_accuracy = mean_metric(test_threshold_metrics, "accuracy") if test_threshold_metrics else math.nan
         print(
             f"epoch {epoch:03d} train_loss={train_loss:.5f} train_cls={train_cls:.5f} train_abund={train_abund:.5f} "
             f"val_loss={val_loss:.5f} val_cls={val_cls_loss:.5f} val_abund={val_abund_loss:.5f} "
             f"val_auroc={format_metric(mean_auc)} val_auprc={format_metric(mean_auprc)} "
-            f"val_r2_log_pos={format_metric(mean_r2_pos)} val_rmse_log_pos={format_metric(mean_rmse_pos)}",
+            f"val_r2_log_pos={format_metric(mean_r2_pos)} val_rmse_log_pos={format_metric(mean_rmse_pos)} "
+            f"test_f1_opt={format_metric(mean_test_f1)} test_precision_opt={format_metric(mean_test_precision)} "
+            f"test_recall_opt={format_metric(mean_test_recall)} test_accuracy_opt={format_metric(mean_test_accuracy)}",
             flush=True,
         )
-        write_metrics_csv(args.out_dir / "validation_two_stage_metrics_by_epoch.csv", metrics_rows)
+        write_metrics_csv(args.out_dir / "two_stage_metrics_by_epoch.csv", metrics_rows)
+        write_metrics_csv(args.out_dir / "validation_two_stage_metrics_by_epoch.csv", [row for row in metrics_rows if row.get("split") == "val"])
+        write_metrics_csv(args.out_dir / "two_stage_threshold_metrics_by_epoch.csv", threshold_rows)
+        write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_last.csv", epoch_threshold_rows[: len(val_thresholds)])
+        if test_threshold_metrics:
+            write_metrics_csv(args.out_dir / "test_threshold_metrics_last.csv", test_threshold_metrics)
         write_prediction_csv(args.out_dir / "validation_two_stage_predictions_last.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
 
         if val_loss < best_val:
             best_val = val_loss
             save_checkpoint(model, args, args.out_dir / "best_fish_two_stage.pt", val_loss, epoch, target_columns, metadata_features)
             print_metrics_table(epoch_metrics, title=f"Best validation two-stage metrics at epoch {epoch:03d}")
+            print_threshold_table(val_thresholds, title=f"Best validation F1 thresholds at epoch {epoch:03d}")
+            if test_threshold_metrics:
+                print_threshold_table(test_threshold_metrics, title=f"Test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
             write_prediction_csv(args.out_dir / "validation_two_stage_predictions_best.csv", val_ds, rows, target_columns, presence, probs, log_abund_true, log_abund_pred)
+            write_metrics_csv(args.out_dir / "validation_thresholds_best_f1_best.csv", val_thresholds)
+            if test_threshold_metrics:
+                write_metrics_csv(args.out_dir / "test_threshold_metrics_best.csv", test_threshold_metrics)
+                write_prediction_csv(args.out_dir / "test_two_stage_predictions_best.csv", test_ds, rows, target_columns, test_presence, test_probs, test_log_true, test_log_pred)
 
         if epoch == args.epochs:
             print_metrics_table(epoch_metrics, title=f"Final validation two-stage metrics at epoch {epoch:03d}")
+            print_threshold_table(val_thresholds, title=f"Final validation F1 thresholds at epoch {epoch:03d}")
+            if test_threshold_metrics:
+                print_threshold_table(test_threshold_metrics, title=f"Final test classification metrics using validation-optimized thresholds at epoch {epoch:03d}")
 
     save_checkpoint(model, args, args.out_dir / "last_fish_two_stage.pt", best_val, args.epochs, target_columns, metadata_features)
     print(f"Best validation loss: {best_val:.5f}")
@@ -294,7 +342,7 @@ def unpack_batch(batch):
     return pixel_values, None, presence, log_abund
 
 
-def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch):
+def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch, split):
     rows = []
     for idx, target in enumerate(target_columns):
         y_true = presence[:, idx].astype(np.int32)
@@ -307,7 +355,7 @@ def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch
         rows.append(
             {
                 "epoch": epoch,
-                "split": "val",
+                "split": split,
                 "target": target,
                 "n": int(len(y_true)),
                 "positive_n": int(positive.sum()),
@@ -322,6 +370,89 @@ def two_stage_metrics(presence, probs, log_true, log_pred, target_columns, epoch
             }
         )
     return rows
+
+
+def threshold_grid():
+    thresholds = [0.01]
+    thresholds.extend(float(x) for x in np.arange(0.05, 0.6001, 0.05))
+    thresholds.extend([0.70, 0.80, 0.90, 0.99])
+    return sorted({round(value, 2) for value in thresholds if 0.0 < value < 1.0})
+
+
+def optimize_thresholds_by_f1(presence, probs, target_columns, epoch):
+    rows = []
+    grid = threshold_grid()
+    for idx, target in enumerate(target_columns):
+        y_true = presence[:, idx].astype(np.int32)
+        y_prob = probs[:, idx]
+        best_row = None
+        best_key = None
+        for threshold in grid:
+            row = binary_metrics_at_threshold(y_true, y_prob, threshold)
+            row["threshold"] = threshold
+            key = (
+                finite_or_negative(row["f1"]),
+                finite_or_negative(row["recall"]),
+                finite_or_negative(row["precision"]),
+                -threshold,
+            )
+            if best_key is None or key > best_key:
+                best_key = key
+                best_row = row
+        assert best_row is not None
+        rows.append(
+            {
+                "epoch": epoch,
+                "split": "val",
+                "target": target,
+                **best_row,
+            }
+        )
+    return rows
+
+
+def threshold_metrics_at_targets(presence, probs, thresholds_by_target, target_columns, epoch, split):
+    rows = []
+    for idx, target in enumerate(target_columns):
+        threshold = float(thresholds_by_target[target])
+        row = binary_metrics_at_threshold(presence[:, idx].astype(np.int32), probs[:, idx], threshold)
+        rows.append(
+            {
+                "epoch": epoch,
+                "split": split,
+                "target": target,
+                "threshold": threshold,
+                **row,
+            }
+        )
+    return rows
+
+
+def binary_metrics_at_threshold(y_true, y_prob, threshold):
+    y_pred = (y_prob >= threshold).astype(np.int32)
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())
+    precision = safe_div(tp, tp + fp)
+    recall = safe_div(tp, tp + fn)
+    return {
+        "n": int(len(y_true)),
+        "positive_n": int(y_true.sum()),
+        "prevalence": float(y_true.mean()) if len(y_true) else math.nan,
+        "accuracy": safe_div(tp + tn, len(y_true)),
+        "precision": precision,
+        "recall": recall,
+        "f1": safe_div(2.0 * precision * recall, precision + recall) if math.isfinite(precision) and math.isfinite(recall) else math.nan,
+        "tp": tp,
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+    }
+
+
+def finite_or_negative(value):
+    return float(value) if math.isfinite(float(value)) else -math.inf
 
 
 def mean_metric(metrics, metric):
@@ -343,6 +474,19 @@ def print_metrics_table(metrics, title):
             f"{format_metric(float(row['r2_log_positive']))},"
             f"{format_metric(float(row['rmse_log_positive']))},{format_metric(float(row['mae_log_positive']))},"
             f"{format_metric(float(row['mean_observed_log_positive']))},{format_metric(float(row['mean_predicted_log_positive']))}",
+            flush=True,
+        )
+
+
+def print_threshold_table(metrics, title):
+    print(title, flush=True)
+    print("target,threshold,n,positive_n,prevalence,accuracy,precision,recall,f1,tp,tn,fp,fn", flush=True)
+    for row in metrics:
+        print(
+            f"{row['target']},{format_metric(float(row['threshold']))},{row['n']},{row['positive_n']},"
+            f"{format_metric(float(row['prevalence']))},{format_metric(float(row['accuracy']))},"
+            f"{format_metric(float(row['precision']))},{format_metric(float(row['recall']))},"
+            f"{format_metric(float(row['f1']))},{row['tp']},{row['tn']},{row['fp']},{row['fn']}",
             flush=True,
         )
 
@@ -386,13 +530,17 @@ def write_prediction_csv(path, val_ds, source_rows, target_columns, presence, pr
                 )
 
 
-def split_dataset(dataset, val_fraction, seed):
-    val_n = max(1, int(len(dataset) * val_fraction))
-    train_n = len(dataset) - val_n
+def split_dataset(dataset, val_fraction, test_fraction, seed):
+    if val_fraction < 0.0 or test_fraction < 0.0 or val_fraction + test_fraction >= 1.0:
+        raise ValueError("--val-fraction and --test-fraction must be non-negative and sum to less than 1.")
+    val_n = max(1, int(len(dataset) * val_fraction)) if val_fraction > 0 else 0
+    test_n = max(1, int(len(dataset) * test_fraction)) if test_fraction > 0 else 0
+    train_n = len(dataset) - val_n - test_n
     if train_n < 1:
-        raise ValueError("Need at least two matched samples for train/validation split.")
+        raise ValueError("Need enough matched samples for train/validation/test split.")
     generator = torch.Generator().manual_seed(seed)
-    return random_split(dataset, [train_n, val_n], generator=generator)
+    splits = random_split(dataset, [train_n, val_n, test_n], generator=generator)
+    return splits[0], splits[1], splits[2] if test_n else None
 
 
 def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata_features):
@@ -411,6 +559,8 @@ def save_checkpoint(model, args, path, val_loss, epoch, target_columns, metadata
             "local_files_only": args.local_files_only,
             "include_metadata": args.include_metadata,
             "metadata_features": metadata_features,
+            "val_fraction": args.val_fraction,
+            "test_fraction": args.test_fraction,
         },
         path,
     )
@@ -458,6 +608,7 @@ def parse_args():
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--dropout", type=float, default=0.2)
     parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--device")
