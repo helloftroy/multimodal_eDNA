@@ -117,6 +117,7 @@ class GraniteFishBinClassifier(nn.Module):
         metadata_embedding_dim: int,
         metadata_only: bool,
         shared_head_hidden_dim: int,
+        backbone_checkpoint: Path | None = None,
     ) -> None:
         super().__init__()
         self.model_structure = model_structure
@@ -126,6 +127,8 @@ class GraniteFishBinClassifier(nn.Module):
         if not metadata_only:
             self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
             print(load_summary, flush=True)
+            if backbone_checkpoint is not None:
+                print(load_backbone_checkpoint(self.backbone, backbone_checkpoint), flush=True)
             if freeze_backbone:
                 for param in self.backbone.parameters():
                     param.requires_grad = False
@@ -245,6 +248,7 @@ def main() -> None:
         metadata_embedding_dim=args.metadata_embedding_dim,
         metadata_only=args.metadata_only,
         shared_head_hidden_dim=args.shared_head_hidden_dim,
+        backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
 
@@ -273,11 +277,37 @@ def main() -> None:
             print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
             if test_metrics:
                 print_metrics_table(test_metrics, f"Final test bin metrics at epoch {epoch:03d}")
+            print_final_metric_lines(val_metrics, test_metrics)
 
     if args.save_artifacts:
         save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Outputs: {args.out_dir}")
+
+
+def load_backbone_checkpoint(backbone: nn.Module, checkpoint_path: Path) -> str:
+    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    if not isinstance(checkpoint, dict):
+        raise RuntimeError(f"Checkpoint is not a dict: {checkpoint_path}")
+    state = checkpoint.get("backbone_merged_state_dict") or checkpoint.get("backbone_state_dict")
+    state_name = "backbone_merged_state_dict" if "backbone_merged_state_dict" in checkpoint else "backbone_state_dict"
+    if not isinstance(state, dict):
+        raise RuntimeError(f"Checkpoint does not contain a backbone state dict: {checkpoint_path}")
+    model_state = backbone.state_dict()
+    loadable = {
+        key: value
+        for key, value in state.items()
+        if key in model_state and isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(model_state[key].shape)
+    }
+    if not loadable:
+        raise RuntimeError(f"No checkpoint tensors matched the Granite backbone: {checkpoint_path}")
+    incompatible = backbone.load_state_dict(loadable, strict=False)
+    skipped = len(state) - len(loadable)
+    return (
+        f"Loaded continued-pretraining backbone checkpoint from {checkpoint_path}; "
+        f"state={state_name}, loaded_tensors={len(loadable):,}, skipped_tensors={skipped:,}, "
+        f"missing_keys={len(incompatible.missing_keys):,}, unexpected_keys={len(incompatible.unexpected_keys):,}"
+    )
 
 
 def run_epoch(model, loader, optimizer, device, args) -> float:
@@ -559,6 +589,30 @@ def print_metrics_table(rows, title):
         print(",".join(format_value(row.get(col)) for col in columns), flush=True)
 
 
+def print_final_metric_lines(val_metrics, test_metrics):
+    for row in val_metrics:
+        print_final_metric_line(row)
+    for row in test_metrics:
+        print_final_metric_line(row)
+
+
+def print_final_metric_line(row):
+    keys = [
+        "split",
+        "target",
+        "presence_prevalence",
+        "presence_auroc",
+        "presence_auprc",
+        "hotspot_prevalence_present_only",
+        "hotspot_auprc_present_only",
+        "bin_accuracy",
+    ]
+    parts = ["FINAL_BIN_METRIC"]
+    for key in keys:
+        parts.append(f"{key}={format_value(row.get(key))}")
+    print("\t".join(parts), flush=True)
+
+
 def mean_metric(rows, key):
     values = [float(row[key]) for row in rows if row.get(key) is not None and not math.isnan(float(row[key]))]
     return float(np.mean(values)) if values else math.nan
@@ -641,6 +695,7 @@ def parse_args():
     parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "model_runs" / "granite_bins")
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--backbone-checkpoint", type=Path, help="Optional continued-pretraining checkpoint with backbone_merged_state_dict or backbone_state_dict.")
     parser.add_argument("--model-structure", choices=["single", "hierarchical"], default="hierarchical")
     parser.add_argument("--ordinal-loss", choices=["ce", "coral"], default="ce")
     parser.add_argument("--hotspot-quantile", type=float, default=0.75)
