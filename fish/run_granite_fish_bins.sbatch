@@ -29,7 +29,9 @@ NUM_WORKERS="${NUM_WORKERS:-4}"
 LR="${LR:-1e-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-1e-4}"
 HIDDEN_DIM="${HIDDEN_DIM:-256}"
+HEAD_ARCHITECTURE="${HEAD_ARCHITECTURE:-original}"
 DROPOUT="${DROPOUT:-0.2}"
+LABEL_SMOOTHING="${LABEL_SMOOTHING:-0.0}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 TEST_FRACTION="${TEST_FRACTION:-0.2}"
 NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
@@ -73,6 +75,9 @@ echo "Feature mode: ${FEATURE_MODE}"
 echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
+echo "Head architecture: ${HEAD_ARCHITECTURE}"
+echo "Dropout: ${DROPOUT}"
+echo "Label smoothing: ${LABEL_SMOOTHING}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-unset}"
 echo "W&B: ${WANDB}"
@@ -132,7 +137,9 @@ fi
   --lr "${LR}" \
   --weight-decay "${WEIGHT_DECAY}" \
   --hidden-dim "${HIDDEN_DIM}" \
+  --head-architecture "${HEAD_ARCHITECTURE}" \
   --dropout "${DROPOUT}" \
+  --label-smoothing "${LABEL_SMOOTHING}" \
   --val-fraction "${VAL_FRACTION}" \
   --test-fraction "${TEST_FRACTION}" \
   --nan-fill-value "${NAN_FILL_VALUE}" \

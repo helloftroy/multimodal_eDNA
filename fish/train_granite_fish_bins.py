@@ -111,6 +111,7 @@ class GraniteFishBinClassifier(nn.Module):
         ordinal_loss: str,
         hidden_dim: int,
         dropout: float,
+        head_architecture: str,
         freeze_backbone: bool,
         local_files_only: bool,
         metadata_dim: int,
@@ -161,16 +162,7 @@ class GraniteFishBinClassifier(nn.Module):
             head_dim = shared_head_hidden_dim
 
         def make_head(output_dim: int):
-            return nn.Sequential(
-                nn.LayerNorm(head_dim),
-                nn.Linear(head_dim, hidden_dim),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden_dim, hidden_dim // 2),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden_dim // 2, output_dim),
-            )
+            return make_prediction_head(head_dim, hidden_dim, output_dim, dropout, head_architecture)
 
         if model_structure == "single":
             outputs_per_target = 2 if ordinal_loss == "coral" else 3
@@ -242,6 +234,7 @@ def main() -> None:
         ordinal_loss=args.ordinal_loss,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
+        head_architecture=args.head_architecture,
         freeze_backbone=not args.train_backbone,
         local_files_only=args.local_files_only,
         metadata_dim=len(metadata_features),
@@ -364,19 +357,59 @@ def bin_loss(outputs, bins, args):
         presence_logits, hotspot_logits = outputs
         presence = (bins > 0).float()
         hotspot = (bins == 2).float()
-        presence_loss = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence)
+        presence_target = smooth_binary_targets(presence, args.label_smoothing)
+        hotspot_target = smooth_binary_targets(hotspot, args.label_smoothing)
+        presence_loss = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence_target)
         present_mask = presence > 0.5
         if present_mask.any():
-            hotspot_loss = nn.functional.binary_cross_entropy_with_logits(hotspot_logits[present_mask], hotspot[present_mask])
+            hotspot_loss = nn.functional.binary_cross_entropy_with_logits(hotspot_logits[present_mask], hotspot_target[present_mask])
         else:
             hotspot_loss = hotspot_logits.sum() * 0.0
         return presence_loss + args.hotspot_loss_weight * hotspot_loss
     if args.ordinal_loss == "ce":
         logits = outputs
-        return nn.functional.cross_entropy(logits.reshape(-1, 3), bins.long().reshape(-1))
+        return nn.functional.cross_entropy(
+            logits.reshape(-1, 3),
+            bins.long().reshape(-1),
+            label_smoothing=args.label_smoothing,
+        )
     logits = outputs
     threshold_targets = torch.stack([(bins > 0).float(), (bins > 1).float()], dim=-1)
+    threshold_targets = smooth_binary_targets(threshold_targets, args.label_smoothing)
     return nn.functional.binary_cross_entropy_with_logits(logits, threshold_targets)
+
+
+def make_prediction_head(head_dim: int, hidden_dim: int, output_dim: int, dropout: float, architecture: str) -> nn.Sequential:
+    if architecture == "linear":
+        return nn.Sequential(nn.LayerNorm(head_dim), nn.Linear(head_dim, output_dim))
+    if architecture == "small":
+        small_dim = max(16, hidden_dim // 2)
+        return nn.Sequential(
+            nn.LayerNorm(head_dim),
+            nn.Linear(head_dim, small_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(small_dim, output_dim),
+        )
+    if architecture == "original":
+        return nn.Sequential(
+            nn.LayerNorm(head_dim),
+            nn.Linear(head_dim, hidden_dim),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim // 2, output_dim),
+        )
+    raise ValueError(f"Unknown head architecture: {architecture}")
+
+
+def smooth_binary_targets(targets: torch.Tensor, smoothing: float) -> torch.Tensor:
+    if smoothing <= 0.0:
+        return targets
+    smoothing = min(max(float(smoothing), 0.0), 1.0)
+    return targets * (1.0 - smoothing) + 0.5 * smoothing
 
 
 def outputs_to_numpy(outputs, args):
@@ -641,7 +674,9 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         "learning_rate": args.lr,
         "weight_decay": args.weight_decay,
         "hidden_dim": args.hidden_dim,
+        "head_architecture": args.head_architecture,
         "dropout": args.dropout,
+        "label_smoothing": args.label_smoothing,
         "train_backbone": args.train_backbone,
         "metadata_only": args.metadata_only,
         "metadata_features": metadata_features,
@@ -794,7 +829,9 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--head-architecture", choices=["original", "small", "linear"], default="original")
     parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument("--label-smoothing", type=float, default=0.0)
     parser.add_argument("--val-fraction", type=float, default=0.2)
     parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--num-workers", type=int, default=2)
