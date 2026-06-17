@@ -103,6 +103,22 @@ def run_one_checkpoint(args: argparse.Namespace, checkpoint: Path | None, label:
         cmd.extend(["--shared-head-hidden-dim", str(args.shared_head_hidden_dim)])
     if checkpoint is not None:
         cmd.extend(["--backbone-checkpoint", str(checkpoint)])
+    if args.wandb:
+        cmd.extend(
+            [
+                "--wandb",
+                "--wandb-entity",
+                args.wandb_entity,
+                "--wandb-project",
+                args.wandb_project,
+                "--wandb-run-name",
+                label,
+                "--wandb-group",
+                args.wandb_group or f"mae_checkpoint_bins_{args.model_structure}_{args.ordinal_loss}_{args.feature_mode}",
+            ]
+        )
+        if args.wandb_tags:
+            cmd.extend(["--wandb-tags", *args.wandb_tags])
 
     print("Command: " + " ".join(cmd), flush=True)
     metrics = []
@@ -233,6 +249,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--train-backbone", action="store_true")
     parser.add_argument("--shared-head-hidden-dim", type=int, default=0)
     parser.add_argument("--save-artifacts", action="store_true")
+    parser.add_argument("--wandb", action="store_true", help="Enable W&B logging for each child train_granite_fish_bins.py run.")
+    parser.add_argument("--wandb-entity", default="parkmhelen-national-oceanic-and-atmospheric-administration")
+    parser.add_argument("--wandb-project", default="granite-fish-bins")
+    parser.add_argument("--wandb-group", default="")
+    parser.add_argument("--wandb-tags", nargs="+")
     return parser.parse_args()
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
 import random
 from pathlib import Path
 
@@ -251,6 +252,7 @@ def main() -> None:
         backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
     optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
+    wandb_run = init_wandb(args, target_columns, metadata_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
 
     best_val = math.inf
     all_metrics = []
@@ -268,6 +270,7 @@ def main() -> None:
             write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
             write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
         print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics)
+        log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer)
         if val_loss < best_val:
             best_val = val_loss
             if args.save_artifacts:
@@ -281,6 +284,9 @@ def main() -> None:
 
     if args.save_artifacts:
         save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
+    if wandb_run is not None:
+        wandb_run.summary["best_val_loss"] = best_val
+        wandb_run.finish()
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Outputs: {args.out_dir}")
 
@@ -613,6 +619,89 @@ def print_final_metric_line(row):
     print("\t".join(parts), flush=True)
 
 
+def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
+    if not args.wandb:
+        return None
+    try:
+        import wandb
+    except ImportError as exc:
+        print(f"W&B disabled: wandb import failed: {exc}", flush=True)
+        return None
+
+    config = {
+        "model_name": args.model_name,
+        "backbone_checkpoint": str(args.backbone_checkpoint) if args.backbone_checkpoint else "",
+        "feature_mode": args.feature_mode,
+        "model_structure": args.model_structure,
+        "ordinal_loss": args.ordinal_loss,
+        "hotspot_quantile": args.hotspot_quantile,
+        "hotspot_loss_weight": args.hotspot_loss_weight,
+        "epochs": args.epochs,
+        "batch_size": args.batch_size,
+        "learning_rate": args.lr,
+        "weight_decay": args.weight_decay,
+        "hidden_dim": args.hidden_dim,
+        "dropout": args.dropout,
+        "train_backbone": args.train_backbone,
+        "metadata_only": args.metadata_only,
+        "metadata_features": metadata_features,
+        "target_columns": target_columns,
+        "train_rows": train_n,
+        "val_rows": val_n,
+        "test_rows": test_n,
+        "seed": args.seed,
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID", ""),
+    }
+    try:
+        run = wandb.init(
+            entity=args.wandb_entity,
+            project=args.wandb_project,
+            name=args.wandb_run_name or None,
+            group=args.wandb_group or None,
+            tags=args.wandb_tags or None,
+            config=config,
+        )
+        print(
+            f"W&B enabled: entity={args.wandb_entity} project={args.wandb_project} "
+            f"name={run.name if run is not None else '<unknown>'}",
+            flush=True,
+        )
+        return run
+    except Exception as exc:
+        print(f"W&B disabled: wandb.init failed: {exc}", flush=True)
+        return None
+
+
+def log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer):
+    if wandb_run is None:
+        return
+    payload = {
+        "epoch": epoch,
+        "train/loss": train_loss,
+        "val/loss": val_loss,
+        "lr": optimizer.param_groups[0]["lr"] if optimizer.param_groups else math.nan,
+    }
+    add_wandb_metric_block(payload, "val", val_metrics)
+    if test_metrics:
+        add_wandb_metric_block(payload, "test", test_metrics)
+    try:
+        wandb_run.log(payload, step=epoch)
+    except Exception as exc:
+        print(f"W&B warning: run.log failed at epoch {epoch}: {exc}", flush=True)
+
+
+def add_wandb_metric_block(payload, prefix, metrics):
+    for key in (
+        "presence_prevalence",
+        "presence_auroc",
+        "presence_auprc",
+        "hotspot_prevalence_present_only",
+        "hotspot_auprc_present_only",
+        "bin_accuracy",
+    ):
+        payload[f"{prefix}/mean_{key}"] = mean_metric(metrics, key)
+
+
 def mean_metric(rows, key):
     values = [float(row[key]) for row in rows if row.get(key) is not None and not math.isnan(float(row[key]))]
     return float(np.mean(values)) if values else math.nan
@@ -713,6 +802,12 @@ def parse_args():
     parser.add_argument("--device")
     parser.add_argument("--train-backbone", action="store_true")
     parser.add_argument("--save-artifacts", action="store_true", help="Write checkpoints, CSV metrics, predictions, and threshold tables.")
+    parser.add_argument("--wandb", action="store_true", help="Log epoch metrics to Weights & Biases. If import/init fails, training continues without W&B.")
+    parser.add_argument("--wandb-entity", default="parkmhelen-national-oceanic-and-atmospheric-administration")
+    parser.add_argument("--wandb-project", default="granite-fish-bins")
+    parser.add_argument("--wandb-run-name", default="")
+    parser.add_argument("--wandb-group", default="")
+    parser.add_argument("--wandb-tags", nargs="+")
     return parser.parse_args()
 
 

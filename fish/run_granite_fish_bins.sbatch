@@ -37,6 +37,12 @@ TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
+WANDB="${WANDB:-0}"
+WANDB_ENTITY="${WANDB_ENTITY:-parkmhelen-national-oceanic-and-atmospheric-administration}"
+WANDB_PROJECT="${WANDB_PROJECT:-granite-fish-bins}"
+WANDB_RUN_NAME="${WANDB_RUN_NAME:-}"
+WANDB_GROUP="${WANDB_GROUP:-}"
+WANDB_TAGS="${WANDB_TAGS:-}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
@@ -69,6 +75,7 @@ echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-unset}"
+echo "W&B: ${WANDB}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -90,6 +97,20 @@ CHECKPOINT_ARGS=()
 if [ -n "${BACKBONE_CHECKPOINT}" ]; then
   CHECKPOINT_ARGS=(--backbone-checkpoint "${BACKBONE_CHECKPOINT}")
 fi
+WANDB_ARGS=()
+if [ "${WANDB}" = "1" ]; then
+  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}")
+  if [ -n "${WANDB_RUN_NAME}" ]; then
+    WANDB_ARGS+=(--wandb-run-name "${WANDB_RUN_NAME}")
+  fi
+  if [ -n "${WANDB_GROUP}" ]; then
+    WANDB_ARGS+=(--wandb-group "${WANDB_GROUP}")
+  fi
+  if [ -n "${WANDB_TAGS}" ]; then
+    read -r -a WANDB_TAG_ARRAY <<< "${WANDB_TAGS}"
+    WANDB_ARGS+=(--wandb-tags "${WANDB_TAG_ARRAY[@]}")
+  fi
+fi
 
 "${PYTHON_BIN}" train_granite_fish_bins.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -99,6 +120,7 @@ fi
   "${TRAIN_ARGS[@]}" \
   "${SAVE_ARGS[@]}" \
   "${CHECKPOINT_ARGS[@]}" \
+  "${WANDB_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \
   --ordinal-loss "${ORDINAL_LOSS}" \

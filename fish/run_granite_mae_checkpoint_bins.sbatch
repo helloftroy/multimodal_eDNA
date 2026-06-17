@@ -41,6 +41,11 @@ TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 SEED="${SEED:-7}"
+WANDB="${WANDB:-0}"
+WANDB_ENTITY="${WANDB_ENTITY:-parkmhelen-national-oceanic-and-atmospheric-administration}"
+WANDB_PROJECT="${WANDB_PROJECT:-granite-fish-bins}"
+WANDB_GROUP="${WANDB_GROUP:-}"
+WANDB_TAGS="${WANDB_TAGS:-mae-checkpoint-bins}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 echo "Python: ${PYTHON_BIN}"
@@ -58,6 +63,7 @@ echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
+echo "W&B: ${WANDB}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 LOCAL_FILE_ARGS=()
@@ -79,6 +85,17 @@ SAVE_ARGS=()
 if [ "${SAVE_ARTIFACTS}" = "1" ]; then
   SAVE_ARGS=(--save-artifacts)
 fi
+WANDB_ARGS=()
+if [ "${WANDB}" = "1" ]; then
+  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}")
+  if [ -n "${WANDB_GROUP}" ]; then
+    WANDB_ARGS+=(--wandb-group "${WANDB_GROUP}")
+  fi
+  if [ -n "${WANDB_TAGS}" ]; then
+    read -r -a WANDB_TAG_ARRAY <<< "${WANDB_TAGS}"
+    WANDB_ARGS+=(--wandb-tags "${WANDB_TAG_ARRAY[@]}")
+  fi
+fi
 
 CHECKPOINT_DIR_ARGS=()
 IFS=';' read -r -a CHECKPOINT_DIR_ARRAY <<< "${CHECKPOINT_DIRS}"
@@ -97,6 +114,7 @@ done
   "${LOCAL_FILE_ARGS[@]}" \
   "${TRAIN_ARGS[@]}" \
   "${SAVE_ARGS[@]}" \
+  "${WANDB_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \
   --ordinal-loss "${ORDINAL_LOSS}" \
