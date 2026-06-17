@@ -35,6 +35,7 @@ TEST_FRACTION="${TEST_FRACTION:-0.2}"
 NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
 TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
+SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
@@ -65,6 +66,7 @@ echo "Feature mode: ${FEATURE_MODE}"
 echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
+echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -78,6 +80,10 @@ TRAIN_ARGS=()
 if [ "${TRAIN_BACKBONE}" = "1" ]; then
   TRAIN_ARGS=(--train-backbone)
 fi
+SAVE_ARGS=()
+if [ "${SAVE_ARTIFACTS}" = "1" ]; then
+  SAVE_ARGS=(--save-artifacts)
+fi
 
 "${PYTHON_BIN}" train_granite_fish_bins.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -85,6 +91,7 @@ fi
   --model-name "${MODEL_NAME}" \
   "${LOCAL_FILE_ARGS[@]}" \
   "${TRAIN_ARGS[@]}" \
+  "${SAVE_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \
   --ordinal-loss "${ORDINAL_LOSS}" \

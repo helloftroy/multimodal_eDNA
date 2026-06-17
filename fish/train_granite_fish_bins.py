@@ -217,7 +217,8 @@ def main() -> None:
     hotspot_thresholds = compute_hotspot_thresholds(rows, target_columns, train_ds.indices, args.hotspot_quantile)
     dataset.set_hotspot_thresholds(hotspot_thresholds)
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, hotspot_thresholds, args.hotspot_quantile)
+    if args.save_artifacts:
+        write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, hotspot_thresholds, args.hotspot_quantile)
     if metadata_features:
         metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
         dataset.set_metadata_normalization(metadata_mean, metadata_std)
@@ -227,7 +228,8 @@ def main() -> None:
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
     test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers) if test_ds is not None else None
     print(f"Split sizes: train={len(train_ds)} validation={len(val_ds)} test={len(test_ds) if test_ds else 0}", flush=True)
-    write_split_bin_prevalence(args.out_dir / "split_bin_prevalence.csv", rows, target_columns, train_ds.indices, val_ds.indices, test_ds.indices if test_ds else [], hotspot_thresholds)
+    if args.save_artifacts:
+        write_split_bin_prevalence(args.out_dir / "split_bin_prevalence.csv", rows, target_columns, train_ds.indices, val_ds.indices, test_ds.indices if test_ds else [], hotspot_thresholds)
 
     model = GraniteFishBinClassifier(
         model_name=args.model_name,
@@ -258,19 +260,22 @@ def main() -> None:
             _, test_outputs, test_bins, test_counts = evaluate(model, test_loader, device, args)
             test_metrics = bin_metrics(test_outputs, test_bins, test_counts, target_columns, epoch, "test", args)
             all_metrics.extend(test_metrics)
-        write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
-        write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+        if args.save_artifacts:
+            write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
+            write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
         print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics)
         if val_loss < best_val:
             best_val = val_loss
-            save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
-            write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+            if args.save_artifacts:
+                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
+                write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
         if epoch == args.epochs:
             print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
             if test_metrics:
                 print_metrics_table(test_metrics, f"Final test bin metrics at epoch {epoch:03d}")
 
-    save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
+    if args.save_artifacts:
+        save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
     print(f"Best validation loss: {best_val:.5f}")
     print(f"Outputs: {args.out_dir}")
 
@@ -399,6 +404,7 @@ def bin_metrics(outputs, bins, counts, target_columns, epoch, split, args):
                 "hotspot_auprc_overall": auprc(y_hotspot, hotspot_prob),
                 "hotspot_auroc_present_only": auroc(y_hotspot[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
                 "hotspot_auprc_present_only": auprc(y_hotspot[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
+                "hotspot_prevalence_present_only": float(y_hotspot[present_mask].mean()) if present_mask.any() else math.nan,
                 "bin_accuracy": float((pred_bin == y_bin).mean()) if len(y_bin) else math.nan,
                 "mean_count_zero_bin": mean_or_nan(counts[y_bin == 0, idx]),
                 "mean_count_present_bin": mean_or_nan(counts[y_bin == 1, idx]),
@@ -539,7 +545,15 @@ def print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics):
 
 def print_metrics_table(rows, title):
     print(f"\n=== {title} ===", flush=True)
-    columns = ["target", "presence_auroc", "presence_auprc", "hotspot_auprc_present_only", "bin_accuracy"]
+    columns = [
+        "target",
+        "presence_prevalence",
+        "presence_auroc",
+        "presence_auprc",
+        "hotspot_prevalence_present_only",
+        "hotspot_auprc_present_only",
+        "bin_accuracy",
+    ]
     print(",".join(columns), flush=True)
     for row in rows:
         print(",".join(format_value(row.get(col)) for col in columns), flush=True)
@@ -643,6 +657,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--device")
     parser.add_argument("--train-backbone", action="store_true")
+    parser.add_argument("--save-artifacts", action="store_true", help="Write checkpoints, CSV metrics, predictions, and threshold tables.")
     return parser.parse_args()
 
 

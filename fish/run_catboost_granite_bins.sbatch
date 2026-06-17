@@ -33,6 +33,7 @@ NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
 REPLACE_PATH_PREFIX="${REPLACE_PATH_PREFIX:-}"
 REQUIRE_TILES="${REQUIRE_TILES:-1}"
 EMBEDDINGS_NPY="${EMBEDDINGS_NPY:-}"
+SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
 case "${DATASET}" in
@@ -63,6 +64,7 @@ echo "Feature mode: ${FEATURE_MODE}"
 echo "Metadata preset: ${METADATA_PRESET}"
 echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Iterations: ${ITERATIONS}"
+echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "Replace path prefix: ${REPLACE_PATH_PREFIX:-unset}"
@@ -86,6 +88,10 @@ EMBEDDING_ARGS=()
 if [ -n "${EMBEDDINGS_NPY}" ]; then
   EMBEDDING_ARGS=(--embeddings-npy "${EMBEDDINGS_NPY}")
 fi
+SAVE_ARGS=()
+if [ "${SAVE_ARTIFACTS}" = "1" ]; then
+  SAVE_ARGS=(--save-artifacts)
+fi
 
 "${PYTHON_BIN}" train_catboost_granite_bins.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -94,6 +100,7 @@ fi
   "${LOCAL_FILE_ARGS[@]}" \
   "${PATH_ARGS[@]}" \
   "${EMBEDDING_ARGS[@]}" \
+  "${SAVE_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --metadata-preset "${METADATA_PRESET}" \
   --embedding-batch-size "${EMBEDDING_BATCH_SIZE}" \

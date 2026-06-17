@@ -11,13 +11,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
 try:
     from train_catboost_granite_two_step import (
         build_feature_matrix,
         fit_metadata_transform,
         import_catboost,
-        load_or_extract_embeddings,
         print_metadata_normalization,
         resolve_metadata_features,
         split_indices,
@@ -25,13 +25,12 @@ try:
         write_feature_names,
     )
     from train_granite_fish_classifier import auprc, auroc
-    from train_granite_fish_head import MODEL_NAME, infer_manifest_target_columns, read_manifest_rows
+    from train_granite_fish_head import MODEL_NAME, build_granite_backbone, call_backbone_encoder, infer_manifest_target_columns, pool_encoder_outputs, read_manifest_rows
 except ModuleNotFoundError:
     from fish.train_catboost_granite_two_step import (
         build_feature_matrix,
         fit_metadata_transform,
         import_catboost,
-        load_or_extract_embeddings,
         print_metadata_normalization,
         resolve_metadata_features,
         split_indices,
@@ -39,7 +38,7 @@ except ModuleNotFoundError:
         write_feature_names,
     )
     from fish.train_granite_fish_classifier import auprc, auroc
-    from fish.train_granite_fish_head import MODEL_NAME, infer_manifest_target_columns, read_manifest_rows
+    from fish.train_granite_fish_head import MODEL_NAME, build_granite_backbone, call_backbone_encoder, infer_manifest_target_columns, pool_encoder_outputs, read_manifest_rows
 
 
 BIN_NAMES = ("zero", "present", "hotspot")
@@ -60,8 +59,9 @@ def main() -> None:
     target_columns = args.target_columns or infer_manifest_target_columns(rows)
     train_idx, val_idx, test_idx = split_indices(len(rows), args.val_fraction, args.test_fraction, args.seed)
     thresholds = compute_hotspot_thresholds(rows, target_columns, train_idx, args.hotspot_quantile)
-    write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, thresholds, args.hotspot_quantile)
-    write_split_bin_prevalence(args.out_dir / "split_bin_prevalence.csv", rows, target_columns, train_idx, val_idx, test_idx, thresholds)
+    if args.save_artifacts:
+        write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, thresholds, args.hotspot_quantile)
+        write_split_bin_prevalence(args.out_dir / "split_bin_prevalence.csv", rows, target_columns, train_idx, val_idx, test_idx, thresholds)
 
     print(f"Rows: {len(rows):,}", flush=True)
     print(f"Split sizes: train={len(train_idx):,} validation={len(val_idx):,} test={len(test_idx):,}", flush=True)
@@ -85,8 +85,9 @@ def main() -> None:
     feature_matrix, feature_names = build_feature_matrix(rows, embeddings, metadata_transform)
     if feature_matrix.shape[1] == 0:
         raise SystemExit("No features available. Use --feature-mode satellite, metadata, or all with usable inputs.")
-    np.save(args.out_dir / "feature_matrix.npy", feature_matrix.astype(np.float32))
-    write_feature_names(args.out_dir / "feature_names.txt", feature_names)
+    if args.save_artifacts:
+        np.save(args.out_dir / "feature_matrix.npy", feature_matrix.astype(np.float32))
+        write_feature_names(args.out_dir / "feature_names.txt", feature_names)
 
     cb = import_catboost()
     all_metrics: dict[str, Any] = {}
@@ -95,7 +96,8 @@ def main() -> None:
         print(f"\n=== CatBoost Granite bin classifier target: {target} ===", flush=True)
         y_bins = target_bins(rows, target, thresholds[target_idx])
         target_dir = args.out_dir / target
-        target_dir.mkdir(parents=True, exist_ok=True)
+        if args.save_artifacts:
+            target_dir.mkdir(parents=True, exist_ok=True)
         model = train_target(cb, feature_matrix, feature_names, y_bins, train_idx, val_idx, args, target_dir)
         metrics = {
             "train_bin_counts": bin_counts(y_bins[train_idx]),
@@ -103,39 +105,82 @@ def main() -> None:
         }
         if test_idx:
             metrics["test"] = evaluate_bins(model, cb, feature_matrix, feature_names, y_bins, test_idx)
-        model.save_model(target_dir / f"{target}_bin_classifier.cbm")
-        save_feature_importance(model, feature_names, target_dir / "feature_importance.csv")
-        write_predictions(target_dir / "predictions.csv", model, cb, rows, feature_matrix, feature_names, y_bins, train_idx, val_idx, test_idx, target)
+        if args.save_artifacts:
+            model.save_model(target_dir / f"{target}_bin_classifier.cbm")
+            save_feature_importance(model, feature_names, target_dir / "feature_importance.csv")
+            write_predictions(target_dir / "predictions.csv", model, cb, rows, feature_matrix, feature_names, y_bins, train_idx, val_idx, test_idx, target)
         all_metrics[target] = metrics
         summary_rows.append(summary_row(target, metrics))
         print(json.dumps(metrics, indent=2), flush=True)
 
-    with (args.out_dir / "metrics.json").open("w") as f:
-        json.dump(all_metrics, f, indent=2)
-    write_csv(args.out_dir / "summary.csv", summary_rows)
+    if args.save_artifacts:
+        with (args.out_dir / "metrics.json").open("w") as f:
+            json.dump(all_metrics, f, indent=2)
+        write_csv(args.out_dir / "summary.csv", summary_rows)
+        write_config(args.out_dir / "config.json", args, target_columns, metadata_features, metadata_transform, feature_names)
     print_summary(summary_rows)
-    write_config(args.out_dir / "config.json", args, target_columns, metadata_features, metadata_transform, feature_names)
-    print(f"\nSaved CatBoost Granite bin run: {args.out_dir}", flush=True)
+    if args.save_artifacts:
+        print(f"\nSaved CatBoost Granite bin run: {args.out_dir}", flush=True)
 
 
 def train_target(cb, x, feature_names, y_bins, train_idx, val_idx, args, target_dir):
-    model = cb.CatBoostClassifier(
-        iterations=args.iterations,
-        learning_rate=args.learning_rate,
-        depth=args.depth,
-        loss_function="MultiClass",
-        eval_metric="MultiClass",
-        random_seed=args.seed,
-        od_type="Iter",
-        od_wait=args.early_stopping_rounds,
-        verbose=args.verbose_every,
-        train_dir=str(target_dir / "catboost_info_bin_classifier"),
-        allow_writing_files=True,
-    )
+    params = {
+        "iterations": args.iterations,
+        "learning_rate": args.learning_rate,
+        "depth": args.depth,
+        "loss_function": "MultiClass",
+        "eval_metric": "MultiClass",
+        "random_seed": args.seed,
+        "od_type": "Iter",
+        "od_wait": args.early_stopping_rounds,
+        "verbose": args.verbose_every,
+        "allow_writing_files": args.save_artifacts,
+    }
+    if args.save_artifacts:
+        params["train_dir"] = str(target_dir / "catboost_info_bin_classifier")
+    model = cb.CatBoostClassifier(**params)
     train_pool = make_pool(cb, x, y_bins, train_idx, feature_names)
     val_pool = make_pool(cb, x, y_bins, val_idx, feature_names)
     model.fit(train_pool, eval_set=val_pool, use_best_model=True)
     return model
+
+
+def load_or_extract_embeddings(args: argparse.Namespace, rows: list[dict[str, str]]) -> np.ndarray:
+    if args.embeddings_npy and args.embeddings_npy.exists():
+        embeddings = np.load(args.embeddings_npy)
+        if embeddings.shape[0] != len(rows):
+            raise SystemExit(f"Embedding row count {embeddings.shape[0]} does not match manifest rows {len(rows)}.")
+        print(f"Loaded embeddings: {args.embeddings_npy} shape={embeddings.shape}", flush=True)
+        return embeddings.astype(np.float32)
+
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    print(f"Extracting Granite pooled embeddings on {device}", flush=True)
+    backbone, load_summary = build_granite_backbone(args.model_name, args.local_files_only)
+    print(load_summary, flush=True)
+    backbone.eval().to(device)
+
+    batches = []
+    with torch.no_grad():
+        for start in range(0, len(rows), args.embedding_batch_size):
+            batch_rows = rows[start : start + args.embedding_batch_size]
+            pixel_values = load_tile_batch(batch_rows, args.nan_fill_value).to(device)
+            outputs = call_backbone_encoder(backbone, pixel_values)
+            pooled = pool_encoder_outputs(outputs).detach().cpu().numpy().astype(np.float32)
+            batches.append(pooled)
+            print(f"Embedded {min(start + args.embedding_batch_size, len(rows)):,}/{len(rows):,}", flush=True)
+    embeddings = np.concatenate(batches, axis=0)
+    if args.save_artifacts:
+        np.save(args.out_dir / "granite_pooled_embeddings.npy", embeddings)
+    return embeddings
+
+
+def load_tile_batch(rows: list[dict[str, str]], nan_fill_value: float) -> torch.Tensor:
+    arrays = []
+    for row in rows:
+        with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+            data = z["data"].astype(np.float32)
+        arrays.append(np.nan_to_num(data, nan=nan_fill_value, posinf=nan_fill_value, neginf=nan_fill_value))
+    return torch.from_numpy(np.stack(arrays, axis=0))
 
 
 def evaluate_bins(model, cb, x, feature_names, y_bins, indices) -> dict[str, Any]:
@@ -160,10 +205,13 @@ def evaluate_bins(model, cb, x, feature_names, y_bins, indices) -> dict[str, Any
         "hotspot_n": int((y == 2).sum()),
         "presence_auroc": auroc(presence_true, presence_prob),
         "presence_auprc": auprc(presence_true, presence_prob),
+        "presence_prevalence": float(presence_true.mean()) if len(presence_true) else math.nan,
         "hotspot_auroc_overall": auroc(hotspot_true, hotspot_prob),
         "hotspot_auprc_overall": auprc(hotspot_true, hotspot_prob),
+        "hotspot_prevalence": float(hotspot_true.mean()) if len(hotspot_true) else math.nan,
         "hotspot_auroc_present_only": auroc(hotspot_true[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
         "hotspot_auprc_present_only": auprc(hotspot_true[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
+        "hotspot_prevalence_present_only": float(hotspot_true[present_mask].mean()) if present_mask.any() else math.nan,
         "bin_accuracy": float((pred == y).mean()) if len(y) else math.nan,
     }
 
@@ -275,17 +323,35 @@ def summary_row(target, metrics):
         "train_hotspot_n": metrics.get("train_bin_counts", {}).get("hotspot"),
         "val_presence_auroc": val.get("presence_auroc"),
         "val_presence_auprc": val.get("presence_auprc"),
+        "val_presence_prevalence": val.get("presence_prevalence"),
         "val_hotspot_auprc_present_only": val.get("hotspot_auprc_present_only"),
+        "val_hotspot_prevalence_present_only": val.get("hotspot_prevalence_present_only"),
         "val_bin_accuracy": val.get("bin_accuracy"),
         "test_presence_auroc": test.get("presence_auroc"),
         "test_presence_auprc": test.get("presence_auprc"),
+        "test_presence_prevalence": test.get("presence_prevalence"),
         "test_hotspot_auprc_present_only": test.get("hotspot_auprc_present_only"),
+        "test_hotspot_prevalence_present_only": test.get("hotspot_prevalence_present_only"),
         "test_bin_accuracy": test.get("bin_accuracy"),
     }
 
 
 def print_summary(rows):
-    columns = ["target", "test_presence_auroc", "test_presence_auprc", "test_hotspot_auprc_present_only", "test_bin_accuracy"]
+    columns = [
+        "target",
+        "val_presence_prevalence",
+        "val_presence_auroc",
+        "val_presence_auprc",
+        "val_hotspot_prevalence_present_only",
+        "val_hotspot_auprc_present_only",
+        "val_bin_accuracy",
+        "test_presence_prevalence",
+        "test_presence_auroc",
+        "test_presence_auprc",
+        "test_hotspot_prevalence_present_only",
+        "test_hotspot_auprc_present_only",
+        "test_bin_accuracy",
+    ]
     print("\n=== CatBoost Granite Bin Summary ===", flush=True)
     print(",".join(columns), flush=True)
     for row in rows:
@@ -367,6 +433,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-fraction", type=float, default=0.2)
     parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--save-artifacts", action="store_true", help="Write models, CSVs, metrics JSON, feature matrices, and predictions.")
     return parser.parse_args()
 
 
