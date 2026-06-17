@@ -44,6 +44,7 @@ SEED="${SEED:-7}"
 WANDB="${WANDB:-0}"
 WANDB_ENTITY="${WANDB_ENTITY:-parkmhelen-national-oceanic-and-atmospheric-administration}"
 WANDB_PROJECT="${WANDB_PROJECT:-granite-fish-bins}"
+WANDB_MODE="${WANDB_MODE:-offline}"
 WANDB_GROUP="${WANDB_GROUP:-}"
 WANDB_TAGS="${WANDB_TAGS:-mae-checkpoint-bins}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
@@ -64,6 +65,7 @@ echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Epochs: ${EPOCHS}"
 echo "Batch size: ${BATCH_SIZE}"
 echo "W&B: ${WANDB}"
+echo "W&B mode: ${WANDB_MODE}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 LOCAL_FILE_ARGS=()
@@ -87,7 +89,8 @@ if [ "${SAVE_ARTIFACTS}" = "1" ]; then
 fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
-  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}")
+  export WANDB_MODE
+  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}" --wandb-mode "${WANDB_MODE}")
   if [ -n "${WANDB_GROUP}" ]; then
     WANDB_ARGS+=(--wandb-group "${WANDB_GROUP}")
   fi

@@ -36,9 +36,10 @@ TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
-WANDB="${WANDB:-0}"
+WANDB="${WANDB:-1}"
 WANDB_ENTITY="${WANDB_ENTITY:-parkmhelen-national-oceanic-and-atmospheric-administration}"
 WANDB_PROJECT="${WANDB_PROJECT:-granite-fish-bins}"
+WANDB_MODE="${WANDB_MODE:-offline}"
 WANDB_GROUP="${WANDB_GROUP:-head_sweep_${DATASET}_${MODEL_STRUCTURE}_${FEATURE_MODE}}"
 WANDB_TAGS="${WANDB_TAGS:-head-sweep}"
 HEAD_SWEEP_CONFIGS="${HEAD_SWEEP_CONFIGS:-original|original|0.2|0.0;small|small|0.2|0.0;dropout04|original|0.4|0.0;label_smooth005|original|0.2|0.05}"
@@ -72,6 +73,7 @@ echo "Feature mode: ${FEATURE_MODE}"
 echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Head sweep configs: ${HEAD_SWEEP_CONFIGS}"
 echo "W&B: ${WANDB}"
+echo "W&B mode: ${WANDB_MODE}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 SUMMARY_FILE="$(mktemp)"
@@ -110,7 +112,8 @@ for CONFIG in "${CONFIGS[@]}"; do
 
   WANDB_ARGS=()
   if [ "${WANDB}" = "1" ]; then
-    WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}" --wandb-run-name "${RUN_NAME}" --wandb-group "${WANDB_GROUP}")
+    export WANDB_MODE
+    WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}" --wandb-mode "${WANDB_MODE}" --wandb-run-name "${RUN_NAME}" --wandb-group "${WANDB_GROUP}")
     if [ -n "${WANDB_TAGS}" ]; then
       read -r -a WANDB_TAG_ARRAY <<< "${WANDB_TAGS}"
       WANDB_ARGS+=(--wandb-tags "${WANDB_TAG_ARRAY[@]}")

@@ -42,6 +42,7 @@ BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
 WANDB="${WANDB:-0}"
 WANDB_ENTITY="${WANDB_ENTITY:-parkmhelen-national-oceanic-and-atmospheric-administration}"
 WANDB_PROJECT="${WANDB_PROJECT:-granite-fish-bins}"
+WANDB_MODE="${WANDB_MODE:-offline}"
 WANDB_RUN_NAME="${WANDB_RUN_NAME:-}"
 WANDB_GROUP="${WANDB_GROUP:-}"
 WANDB_TAGS="${WANDB_TAGS:-}"
@@ -81,6 +82,7 @@ echo "Label smoothing: ${LABEL_SMOOTHING}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-unset}"
 echo "W&B: ${WANDB}"
+echo "W&B mode: ${WANDB_MODE}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -104,7 +106,8 @@ if [ -n "${BACKBONE_CHECKPOINT}" ]; then
 fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
-  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}")
+  export WANDB_MODE
+  WANDB_ARGS=(--wandb --wandb-entity "${WANDB_ENTITY}" --wandb-project "${WANDB_PROJECT}" --wandb-mode "${WANDB_MODE}")
   if [ -n "${WANDB_RUN_NAME}" ]; then
     WANDB_ARGS+=(--wandb-run-name "${WANDB_RUN_NAME}")
   fi

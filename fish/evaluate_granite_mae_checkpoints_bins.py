@@ -111,6 +111,8 @@ def run_one_checkpoint(args: argparse.Namespace, checkpoint: Path | None, label:
                 args.wandb_entity,
                 "--wandb-project",
                 args.wandb_project,
+                "--wandb-mode",
+                args.wandb_mode,
                 "--wandb-run-name",
                 label,
                 "--wandb-group",
@@ -252,6 +254,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--wandb", action="store_true", help="Enable W&B logging for each child train_granite_fish_bins.py run.")
     parser.add_argument("--wandb-entity", default="parkmhelen-national-oceanic-and-atmospheric-administration")
     parser.add_argument("--wandb-project", default="granite-fish-bins")
+    parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"], default="offline")
     parser.add_argument("--wandb-group", default="")
     parser.add_argument("--wandb-tags", nargs="+")
     return parser.parse_args()

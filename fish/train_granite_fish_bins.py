@@ -694,10 +694,11 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
             name=args.wandb_run_name or None,
             group=args.wandb_group or None,
             tags=args.wandb_tags or None,
+            mode=args.wandb_mode,
             config=config,
         )
         print(
-            f"W&B enabled: entity={args.wandb_entity} project={args.wandb_project} "
+            f"W&B enabled: mode={args.wandb_mode} entity={args.wandb_entity} project={args.wandb_project} "
             f"name={run.name if run is not None else '<unknown>'}",
             flush=True,
         )
@@ -842,6 +843,7 @@ def parse_args():
     parser.add_argument("--wandb", action="store_true", help="Log epoch metrics to Weights & Biases. If import/init fails, training continues without W&B.")
     parser.add_argument("--wandb-entity", default="parkmhelen-national-oceanic-and-atmospheric-administration")
     parser.add_argument("--wandb-project", default="granite-fish-bins")
+    parser.add_argument("--wandb-mode", choices=["offline", "online", "disabled"], default=os.environ.get("WANDB_MODE", "offline"))
     parser.add_argument("--wandb-run-name", default="")
     parser.add_argument("--wandb-group", default="")
     parser.add_argument("--wandb-tags", nargs="+")
