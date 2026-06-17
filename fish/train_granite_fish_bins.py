@@ -1,0 +1,650 @@
+#!/usr/bin/env python3
+"""Train Granite fish classifiers for species-specific abundance bins.
+
+Bins are computed per target from train-split counts:
+  0 = count is zero
+  1 = present but below the train positive-count 75th percentile
+  2 = hotspot, present and >= the train positive-count 75th percentile
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import random
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset, random_split
+
+try:
+    from train_granite_fish_classifier import auprc, auroc, sigmoid_np
+    from train_granite_fish_head import (
+        BACKBONE_EMBED_DIM,
+        DEFAULT_MANIFEST,
+        MODEL_NAME,
+        build_granite_backbone,
+        call_backbone_encoder,
+        compute_metadata_normalization,
+        load_training_rows,
+        metadata_vector,
+        pool_encoder_outputs,
+        print_metadata_normalization,
+        resolve_metadata_features,
+    )
+except ModuleNotFoundError:
+    from fish.train_granite_fish_classifier import auprc, auroc, sigmoid_np
+    from fish.train_granite_fish_head import (
+        BACKBONE_EMBED_DIM,
+        DEFAULT_MANIFEST,
+        MODEL_NAME,
+        build_granite_backbone,
+        call_backbone_encoder,
+        compute_metadata_normalization,
+        load_training_rows,
+        metadata_vector,
+        pool_encoder_outputs,
+        print_metadata_normalization,
+        resolve_metadata_features,
+    )
+
+
+BIN_NAMES = ("zero", "present", "hotspot")
+
+
+class FishBinDataset(Dataset):
+    def __init__(
+        self,
+        rows: list[dict[str, str]],
+        target_columns: list[str],
+        nan_fill_value: float,
+        metadata_features: list[str] | None = None,
+        metadata_only: bool = False,
+    ) -> None:
+        self.rows = rows
+        self.target_columns = target_columns
+        self.nan_fill_value = nan_fill_value
+        self.metadata_features = metadata_features or []
+        self.metadata_only = metadata_only
+        self.metadata_mean: np.ndarray | None = None
+        self.metadata_std: np.ndarray | None = None
+        self.hotspot_thresholds = np.ones(len(target_columns), dtype=np.float32)
+        if self.metadata_only and not self.metadata_features:
+            raise ValueError("--metadata-only requires metadata features.")
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, idx: int):
+        row = self.rows[idx]
+        counts = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
+        bins = counts_to_bins(counts, self.hotspot_thresholds)
+        if self.metadata_only:
+            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
+        with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+            data = z["data"].astype(np.float32)
+        data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
+        if self.metadata_features:
+            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
+        return torch.from_numpy(data), torch.from_numpy(bins), torch.from_numpy(counts)
+
+    def set_metadata_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
+        self.metadata_mean = mean.astype(np.float32)
+        self.metadata_std = std.astype(np.float32)
+
+    def set_hotspot_thresholds(self, thresholds: np.ndarray) -> None:
+        self.hotspot_thresholds = thresholds.astype(np.float32)
+
+
+class GraniteFishBinClassifier(nn.Module):
+    def __init__(
+        self,
+        model_name: str,
+        out_dim: int,
+        model_structure: str,
+        ordinal_loss: str,
+        hidden_dim: int,
+        dropout: float,
+        freeze_backbone: bool,
+        local_files_only: bool,
+        metadata_dim: int,
+        metadata_hidden_dim: int,
+        metadata_embedding_dim: int,
+        metadata_only: bool,
+        shared_head_hidden_dim: int,
+    ) -> None:
+        super().__init__()
+        self.model_structure = model_structure
+        self.ordinal_loss = ordinal_loss
+        self.metadata_only = metadata_only
+        self.backbone = None
+        if not metadata_only:
+            self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
+            print(load_summary, flush=True)
+            if freeze_backbone:
+                for param in self.backbone.parameters():
+                    param.requires_grad = False
+
+        head_input_dim = 0 if metadata_only else BACKBONE_EMBED_DIM
+        self.metadata_encoder = None
+        if metadata_dim:
+            self.metadata_encoder = nn.Sequential(
+                nn.LayerNorm(metadata_dim),
+                nn.Linear(metadata_dim, metadata_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(metadata_hidden_dim, metadata_embedding_dim),
+                nn.GELU(),
+            )
+            head_input_dim += metadata_embedding_dim
+        if metadata_only and self.metadata_encoder is None:
+            raise ValueError("Metadata-only model requires metadata_dim > 0.")
+
+        self.shared_head = None
+        head_dim = head_input_dim
+        if shared_head_hidden_dim > 0:
+            self.shared_head = nn.Sequential(
+                nn.LayerNorm(head_input_dim),
+                nn.Linear(head_input_dim, shared_head_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+            )
+            head_dim = shared_head_hidden_dim
+
+        def make_head(output_dim: int):
+            return nn.Sequential(
+                nn.LayerNorm(head_dim),
+                nn.Linear(head_dim, hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim // 2, output_dim),
+            )
+
+        if model_structure == "single":
+            outputs_per_target = 2 if ordinal_loss == "coral" else 3
+            self.bin_head = make_head(out_dim * outputs_per_target)
+            self.outputs_per_target = outputs_per_target
+        else:
+            self.presence_head = make_head(out_dim)
+            self.hotspot_head = make_head(out_dim)
+
+    def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
+        if self.metadata_only:
+            if metadata is None:
+                raise ValueError("Metadata-only model requires metadata.")
+            features = self.metadata_encoder(metadata)
+        else:
+            outputs = call_backbone_encoder(self.backbone, pixel_values)
+            features = pool_encoder_outputs(outputs)
+            if self.metadata_encoder is not None:
+                if metadata is None:
+                    raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
+                features = torch.cat([features, self.metadata_encoder(metadata)], dim=1)
+        if self.shared_head is not None:
+            features = self.shared_head(features)
+        if self.model_structure == "single":
+            logits = self.bin_head(features)
+            return logits.reshape(logits.shape[0], -1, self.outputs_per_target)
+        return self.presence_head(features), self.hotspot_head(features)
+
+
+def main() -> None:
+    args = parse_args()
+    apply_feature_mode(args)
+    set_seed(args.seed)
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+
+    rows, target_columns = load_training_rows(args)
+    if args.prepare_only:
+        print("Prepared training rows; exiting before model training because --prepare-only was set.")
+        return
+    metadata_features = resolve_metadata_features(args, rows)
+    if metadata_features:
+        print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
+    if args.metadata_only:
+        print("Metadata-only mode enabled: skipping Granite backbone and tile tensors.", flush=True)
+
+    dataset = FishBinDataset(rows, target_columns, args.nan_fill_value, metadata_features, args.metadata_only)
+    train_ds, val_ds, test_ds = split_dataset(dataset, args.val_fraction, args.test_fraction, args.seed)
+    hotspot_thresholds = compute_hotspot_thresholds(rows, target_columns, train_ds.indices, args.hotspot_quantile)
+    dataset.set_hotspot_thresholds(hotspot_thresholds)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, hotspot_thresholds, args.hotspot_quantile)
+    if metadata_features:
+        metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
+        dataset.set_metadata_normalization(metadata_mean, metadata_std)
+        print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
+
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
+    test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers) if test_ds is not None else None
+    print(f"Split sizes: train={len(train_ds)} validation={len(val_ds)} test={len(test_ds) if test_ds else 0}", flush=True)
+    write_split_bin_prevalence(args.out_dir / "split_bin_prevalence.csv", rows, target_columns, train_ds.indices, val_ds.indices, test_ds.indices if test_ds else [], hotspot_thresholds)
+
+    model = GraniteFishBinClassifier(
+        model_name=args.model_name,
+        out_dim=len(target_columns),
+        model_structure=args.model_structure,
+        ordinal_loss=args.ordinal_loss,
+        hidden_dim=args.hidden_dim,
+        dropout=args.dropout,
+        freeze_backbone=not args.train_backbone,
+        local_files_only=args.local_files_only,
+        metadata_dim=len(metadata_features),
+        metadata_hidden_dim=args.metadata_hidden_dim,
+        metadata_embedding_dim=args.metadata_embedding_dim,
+        metadata_only=args.metadata_only,
+        shared_head_hidden_dim=args.shared_head_hidden_dim,
+    ).to(device)
+    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
+
+    best_val = math.inf
+    all_metrics = []
+    for epoch in range(1, args.epochs + 1):
+        train_loss = run_epoch(model, train_loader, optimizer, device, args)
+        val_loss, val_outputs, val_bins, val_counts = evaluate(model, val_loader, device, args)
+        val_metrics = bin_metrics(val_outputs, val_bins, val_counts, target_columns, epoch, "val", args)
+        all_metrics.extend(val_metrics)
+        test_metrics = []
+        if test_loader is not None:
+            _, test_outputs, test_bins, test_counts = evaluate(model, test_loader, device, args)
+            test_metrics = bin_metrics(test_outputs, test_bins, test_counts, target_columns, epoch, "test", args)
+            all_metrics.extend(test_metrics)
+        write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
+        write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+        print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics)
+        if val_loss < best_val:
+            best_val = val_loss
+            save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
+            write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+        if epoch == args.epochs:
+            print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
+            if test_metrics:
+                print_metrics_table(test_metrics, f"Final test bin metrics at epoch {epoch:03d}")
+
+    save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
+    print(f"Best validation loss: {best_val:.5f}")
+    print(f"Outputs: {args.out_dir}")
+
+
+def run_epoch(model, loader, optimizer, device, args) -> float:
+    model.train()
+    total = 0.0
+    total_n = 0
+    for batch in loader:
+        pixel_values, metadata, bins, _ = unpack_batch(batch)
+        pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        bins = bins.to(device, non_blocking=True)
+        optimizer.zero_grad(set_to_none=True)
+        outputs = model(pixel_values, metadata)
+        loss = bin_loss(outputs, bins, args)
+        loss.backward()
+        optimizer.step()
+        n = bins.shape[0]
+        total += float(loss.detach()) * n
+        total_n += n
+    return total / max(total_n, 1)
+
+
+@torch.no_grad()
+def evaluate(model, loader, device, args):
+    model.eval()
+    total = 0.0
+    total_n = 0
+    output_batches = []
+    bin_batches = []
+    count_batches = []
+    for batch in loader:
+        pixel_values, metadata, bins, counts = unpack_batch(batch)
+        pixel_values = pixel_values.to(device, non_blocking=True)
+        metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        bins_device = bins.to(device, non_blocking=True)
+        outputs = model(pixel_values, metadata)
+        loss = bin_loss(outputs, bins_device, args)
+        total += float(loss) * bins.shape[0]
+        total_n += bins.shape[0]
+        output_batches.append(outputs_to_numpy(outputs, args))
+        bin_batches.append(bins.numpy())
+        count_batches.append(counts.numpy())
+    return total / max(total_n, 1), concat_outputs(output_batches, args), np.concatenate(bin_batches), np.concatenate(count_batches)
+
+
+def bin_loss(outputs, bins, args):
+    if args.model_structure == "hierarchical":
+        presence_logits, hotspot_logits = outputs
+        presence = (bins > 0).float()
+        hotspot = (bins == 2).float()
+        presence_loss = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence)
+        present_mask = presence > 0.5
+        if present_mask.any():
+            hotspot_loss = nn.functional.binary_cross_entropy_with_logits(hotspot_logits[present_mask], hotspot[present_mask])
+        else:
+            hotspot_loss = hotspot_logits.sum() * 0.0
+        return presence_loss + args.hotspot_loss_weight * hotspot_loss
+    if args.ordinal_loss == "ce":
+        logits = outputs
+        return nn.functional.cross_entropy(logits.reshape(-1, 3), bins.long().reshape(-1))
+    logits = outputs
+    threshold_targets = torch.stack([(bins > 0).float(), (bins > 1).float()], dim=-1)
+    return nn.functional.binary_cross_entropy_with_logits(logits, threshold_targets)
+
+
+def outputs_to_numpy(outputs, args):
+    if args.model_structure == "hierarchical":
+        presence_logits, hotspot_logits = outputs
+        return {
+            "presence_prob": sigmoid_np(presence_logits.detach().cpu().numpy()),
+            "hotspot_given_present_prob": sigmoid_np(hotspot_logits.detach().cpu().numpy()),
+        }
+    if args.ordinal_loss == "ce":
+        probs = torch.softmax(outputs, dim=-1).detach().cpu().numpy()
+        return {"class_prob": probs}
+    ordinal_probs = sigmoid_np(outputs.detach().cpu().numpy())
+    p_gt0 = ordinal_probs[:, :, 0]
+    p_gt1 = np.minimum(ordinal_probs[:, :, 1], p_gt0)
+    p0 = 1.0 - p_gt0
+    p2 = p_gt1
+    p1 = np.maximum(0.0, p_gt0 - p_gt1)
+    class_prob = np.stack([p0, p1, p2], axis=-1)
+    class_prob = class_prob / np.clip(class_prob.sum(axis=-1, keepdims=True), 1e-8, None)
+    return {"class_prob": class_prob, "ordinal_prob": ordinal_probs}
+
+
+def concat_outputs(batches, args):
+    keys = batches[0].keys()
+    return {key: np.concatenate([batch[key] for batch in batches], axis=0) for key in keys}
+
+
+def bin_metrics(outputs, bins, counts, target_columns, epoch, split, args):
+    rows = []
+    for idx, target in enumerate(target_columns):
+        y_bin = bins[:, idx].astype(np.int32)
+        y_presence = (y_bin > 0).astype(np.int32)
+        y_hotspot = (y_bin == 2).astype(np.int32)
+        if args.model_structure == "hierarchical":
+            presence_prob = outputs["presence_prob"][:, idx]
+            hotspot_given = outputs["hotspot_given_present_prob"][:, idx]
+            hotspot_prob = presence_prob * hotspot_given
+            class_prob = np.stack([1.0 - presence_prob, presence_prob * (1.0 - hotspot_given), hotspot_prob], axis=1)
+        else:
+            class_prob = outputs["class_prob"][:, idx, :]
+            presence_prob = 1.0 - class_prob[:, 0]
+            hotspot_prob = class_prob[:, 2]
+            hotspot_given = hotspot_prob / np.clip(presence_prob, 1e-8, None)
+        pred_bin = class_prob.argmax(axis=1)
+        present_mask = y_presence == 1
+        rows.append(
+            {
+                "epoch": epoch,
+                "split": split,
+                "target": target,
+                "n": int(len(y_bin)),
+                "zero_n": int((y_bin == 0).sum()),
+                "present_n": int((y_bin > 0).sum()),
+                "hotspot_n": int((y_bin == 2).sum()),
+                "presence_prevalence": float(y_presence.mean()) if len(y_presence) else math.nan,
+                "hotspot_prevalence": float(y_hotspot.mean()) if len(y_hotspot) else math.nan,
+                "presence_auroc": auroc(y_presence, presence_prob),
+                "presence_auprc": auprc(y_presence, presence_prob),
+                "hotspot_auroc_overall": auroc(y_hotspot, hotspot_prob),
+                "hotspot_auprc_overall": auprc(y_hotspot, hotspot_prob),
+                "hotspot_auroc_present_only": auroc(y_hotspot[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
+                "hotspot_auprc_present_only": auprc(y_hotspot[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
+                "bin_accuracy": float((pred_bin == y_bin).mean()) if len(y_bin) else math.nan,
+                "mean_count_zero_bin": mean_or_nan(counts[y_bin == 0, idx]),
+                "mean_count_present_bin": mean_or_nan(counts[y_bin == 1, idx]),
+                "mean_count_hotspot_bin": mean_or_nan(counts[y_bin == 2, idx]),
+            }
+        )
+    return rows
+
+
+def compute_hotspot_thresholds(rows, target_columns, train_indices, quantile):
+    thresholds = []
+    for target in target_columns:
+        positives = np.array([float(rows[int(idx)].get(target, "0") or 0.0) for idx in train_indices], dtype=np.float32)
+        positives = positives[positives > 0]
+        thresholds.append(float(np.quantile(positives, quantile)) if len(positives) else 1.0)
+    return np.array(thresholds, dtype=np.float32)
+
+
+def counts_to_bins(counts, thresholds):
+    bins = np.zeros_like(counts, dtype=np.int64)
+    present = counts > 0
+    bins[present] = 1
+    bins[counts >= thresholds] = 2
+    bins[~present] = 0
+    return bins
+
+
+def unpack_batch(batch):
+    if len(batch) == 4:
+        pixel_values, metadata, bins, counts = batch
+        return pixel_values, metadata, bins, counts
+    pixel_values, bins, counts = batch
+    return pixel_values, None, bins, counts
+
+
+def split_dataset(dataset, val_fraction, test_fraction, seed):
+    if val_fraction < 0 or test_fraction < 0 or val_fraction + test_fraction >= 1:
+        raise SystemExit("--val-fraction and --test-fraction must be non-negative and sum to less than 1.")
+    n = len(dataset)
+    val_n = max(1, int(n * val_fraction)) if val_fraction > 0 else 0
+    test_n = max(1, int(n * test_fraction)) if test_fraction > 0 else 0
+    train_n = n - val_n - test_n
+    splits = random_split(dataset, [train_n, val_n, test_n], generator=torch.Generator().manual_seed(seed))
+    return splits[0], splits[1], splits[2]
+
+
+def write_hotspot_thresholds(path, target_columns, thresholds, quantile):
+    rows = [{"target": target, "positive_count_quantile": quantile, "hotspot_threshold_count": float(threshold)} for target, threshold in zip(target_columns, thresholds)]
+    write_csv(path, rows)
+
+
+def write_split_bin_prevalence(path, rows, target_columns, train_idx, val_idx, test_idx, thresholds):
+    out = []
+    for split, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
+        for target_idx, target in enumerate(target_columns):
+            counts = np.array([float(rows[int(idx)].get(target, "0") or 0.0) for idx in indices], dtype=np.float32)
+            bins = counts_to_bins(counts, np.array([thresholds[target_idx]], dtype=np.float32))
+            out.append(
+                {
+                    "split": split,
+                    "target": target,
+                    "n": int(len(indices)),
+                    "zero_n": int((bins == 0).sum()),
+                    "present_n": int((bins > 0).sum()),
+                    "hotspot_n": int((bins == 2).sum()),
+                    "presence_prevalence": float((bins > 0).mean()) if len(bins) else math.nan,
+                    "hotspot_prevalence": float((bins == 2).mean()) if len(bins) else math.nan,
+                }
+            )
+    write_csv(path, out)
+
+
+def write_prediction_csv(path, subset, rows, target_columns, outputs, bins, counts, args):
+    out = []
+    for row_i, original_idx in enumerate(subset.indices):
+        row = rows[int(original_idx)]
+        for target_idx, target in enumerate(target_columns):
+            if args.model_structure == "hierarchical":
+                presence_prob = float(outputs["presence_prob"][row_i, target_idx])
+                hotspot_given = float(outputs["hotspot_given_present_prob"][row_i, target_idx])
+                class_prob = [1.0 - presence_prob, presence_prob * (1.0 - hotspot_given), presence_prob * hotspot_given]
+            else:
+                class_prob = [float(x) for x in outputs["class_prob"][row_i, target_idx, :]]
+                presence_prob = 1.0 - class_prob[0]
+                hotspot_given = class_prob[2] / max(presence_prob, 1e-8)
+            out.append(
+                {
+                    "row_index": int(original_idx),
+                    "fish_event_id": row.get("fish_event_id", ""),
+                    "tile_path": row.get("tile_path", ""),
+                    "tile_date": row.get("tile_date", ""),
+                    "fish_time": row.get("fish_time", ""),
+                    "target": target,
+                    "observed_count": float(counts[row_i, target_idx]),
+                    "observed_bin": int(bins[row_i, target_idx]),
+                    "predicted_bin": int(np.argmax(class_prob)),
+                    "prob_zero": class_prob[0],
+                    "prob_present_nonhotspot": class_prob[1],
+                    "prob_hotspot": class_prob[2],
+                    "prob_presence": presence_prob,
+                    "prob_hotspot_given_present": hotspot_given,
+                }
+            )
+    write_csv(path, out)
+
+
+def save_checkpoint(path, model, args, target_columns, metadata_features, dataset, epoch, val_loss):
+    torch.save(
+        {
+            "model_state_dict": model.state_dict(),
+            "args": vars(args),
+            "target_columns": target_columns,
+            "metadata_features": metadata_features,
+            "metadata_mean": dataset.metadata_mean,
+            "metadata_std": dataset.metadata_std,
+            "hotspot_thresholds": dataset.hotspot_thresholds,
+            "epoch": epoch,
+            "val_loss": val_loss,
+        },
+        path,
+    )
+
+
+def print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics):
+    val_presence = mean_metric(val_metrics, "presence_auroc")
+    val_hotspot = mean_metric(val_metrics, "hotspot_auprc_present_only")
+    val_acc = mean_metric(val_metrics, "bin_accuracy")
+    msg = (
+        f"epoch {epoch:03d} train_loss={train_loss:.5f} val_loss={val_loss:.5f} "
+        f"val_presence_auroc={format_metric(val_presence)} "
+        f"val_hotspot_auprc_present={format_metric(val_hotspot)} "
+        f"val_bin_accuracy={format_metric(val_acc)}"
+    )
+    if test_metrics:
+        msg += f" test_presence_auroc={format_metric(mean_metric(test_metrics, 'presence_auroc'))}"
+    print(msg, flush=True)
+
+
+def print_metrics_table(rows, title):
+    print(f"\n=== {title} ===", flush=True)
+    columns = ["target", "presence_auroc", "presence_auprc", "hotspot_auprc_present_only", "bin_accuracy"]
+    print(",".join(columns), flush=True)
+    for row in rows:
+        print(",".join(format_value(row.get(col)) for col in columns), flush=True)
+
+
+def mean_metric(rows, key):
+    values = [float(row[key]) for row in rows if row.get(key) is not None and not math.isnan(float(row[key]))]
+    return float(np.mean(values)) if values else math.nan
+
+
+def mean_or_nan(values):
+    return float(np.mean(values)) if len(values) else math.nan
+
+
+def format_metric(value):
+    return "nan" if value is None or math.isnan(float(value)) else f"{float(value):.4f}"
+
+
+def format_value(value):
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return format_metric(value)
+    return str(value)
+
+
+def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = list(rows[0].keys())
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def apply_feature_mode(args) -> None:
+    if args.feature_mode == "metadata":
+        args.metadata_only = True
+        args.include_metadata = True
+    elif args.feature_mode == "all":
+        args.include_metadata = True
+        args.metadata_only = False
+    else:
+        args.include_metadata = False
+        args.metadata_only = False
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest-csv", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--fish-csv", type=Path)
+    parser.add_argument("--dataset-type", choices=["auto", "manifest", "gf_maxn", "fwc_fim", "crcp_long"], default="auto")
+    parser.add_argument("--tiles-dir", type=Path, action="append")
+    parser.add_argument("--matched-manifest-csv", type=Path)
+    parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--target-columns", nargs="+")
+    parser.add_argument("--top-n-species", type=int, default=10)
+    parser.add_argument("--nan-fill-value", type=float, default=0.0)
+    parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="satellite")
+    parser.add_argument("--include-metadata", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--metadata-only", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--metadata-features", nargs="+")
+    parser.add_argument("--metadata-hidden-dim", type=int, default=64)
+    parser.add_argument("--metadata-embedding-dim", type=int, default=64)
+    parser.add_argument("--shared-head-hidden-dim", type=int, default=0)
+    parser.add_argument("--skip-sst-summary", action="store_true")
+    parser.add_argument("--event-id-column", default="REFERENCE")
+    parser.add_argument("--year-column", default="YEAR")
+    parser.add_argument("--month-column", default="MONTH")
+    parser.add_argument("--lat-column", default="LAT_DD")
+    parser.add_argument("--lon-column", default="LON_DD")
+    parser.add_argument("--max-days", type=int, default=3)
+    parser.add_argument("--max-km", type=float, default=15.0)
+    parser.add_argument("--tile-progress-every", type=int, default=100000)
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parent / "model_runs" / "granite_bins")
+    parser.add_argument("--model-name", default=MODEL_NAME)
+    parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--model-structure", choices=["single", "hierarchical"], default="hierarchical")
+    parser.add_argument("--ordinal-loss", choices=["ce", "coral"], default="ce")
+    parser.add_argument("--hotspot-quantile", type=float, default=0.75)
+    parser.add_argument("--hotspot-loss-weight", type=float, default=1.0)
+    parser.add_argument("--epochs", type=int, default=20)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument("--test-fraction", type=float, default=0.2)
+    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--device")
+    parser.add_argument("--train-backbone", action="store_true")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    main()
