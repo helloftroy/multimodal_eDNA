@@ -101,6 +101,8 @@ class LoRALinear(nn.Module):
         self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
         self.lora_a = nn.Linear(base.in_features, rank, bias=False)
         self.lora_b = nn.Linear(rank, base.out_features, bias=False)
+        self.lora_a.to(device=base.weight.device, dtype=base.weight.dtype)
+        self.lora_b.to(device=base.weight.device, dtype=base.weight.dtype)
         nn.init.kaiming_uniform_(self.lora_a.weight, a=math.sqrt(5))
         nn.init.zeros_(self.lora_b.weight)
         for param in self.base.parameters():
