@@ -37,6 +37,8 @@ LABEL_SMOOTHING="${LABEL_SMOOTHING:-0.0}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 TEST_FRACTION="${TEST_FRACTION:-0.2}"
 NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
+REQUIRE_FINITE_SST="${REQUIRE_FINITE_SST:-0}"
+SST_CHANNEL_INDEX="${SST_CHANNEL_INDEX:--1}"
 TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
@@ -77,6 +79,7 @@ echo "Base output dir: ${BASE_OUT_DIR}"
 echo "Feature mode: ${FEATURE_MODE}"
 echo "Training modes: ${TRAINING_MODES}"
 echo "Shared trunk dims: ${TRUNK_DIMS}"
+echo "Require finite SST: ${REQUIRE_FINITE_SST}"
 echo "W&B: ${WANDB}"
 echo "W&B mode: ${WANDB_MODE}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -99,6 +102,10 @@ fi
 CHECKPOINT_ARGS=()
 if [ -n "${BACKBONE_CHECKPOINT}" ]; then
   CHECKPOINT_ARGS=(--backbone-checkpoint "${BACKBONE_CHECKPOINT}")
+fi
+SST_ARGS=(--sst-channel-index "${SST_CHANNEL_INDEX}")
+if [ "${REQUIRE_FINITE_SST}" = "1" ]; then
+  SST_ARGS+=(--require-finite-sst)
 fi
 
 for MODE in ${TRAINING_MODES}; do
@@ -129,6 +136,7 @@ for MODE in ${TRAINING_MODES}; do
       "${TRAIN_ARGS[@]}" \
       "${SAVE_ARGS[@]}" \
       "${CHECKPOINT_ARGS[@]}" \
+      "${SST_ARGS[@]}" \
       "${WANDB_ARGS[@]}" \
       --feature-mode "${FEATURE_MODE}" \
       --model-structure "${MODEL_STRUCTURE}" \

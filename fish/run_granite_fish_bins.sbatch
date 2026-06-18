@@ -38,6 +38,8 @@ LABEL_SMOOTHING="${LABEL_SMOOTHING:-0.0}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 TEST_FRACTION="${TEST_FRACTION:-0.2}"
 NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
+REQUIRE_FINITE_SST="${REQUIRE_FINITE_SST:-0}"
+SST_CHANNEL_INDEX="${SST_CHANNEL_INDEX:--1}"
 TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
@@ -85,6 +87,8 @@ echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
 echo "Head architecture: ${HEAD_ARCHITECTURE}"
 echo "Dropout: ${DROPOUT}"
 echo "Label smoothing: ${LABEL_SMOOTHING}"
+echo "Require finite SST: ${REQUIRE_FINITE_SST}"
+echo "SST channel index: ${SST_CHANNEL_INDEX}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-unset}"
 echo "W&B: ${WANDB}"
@@ -110,6 +114,10 @@ CHECKPOINT_ARGS=()
 if [ -n "${BACKBONE_CHECKPOINT}" ]; then
   CHECKPOINT_ARGS=(--backbone-checkpoint "${BACKBONE_CHECKPOINT}")
 fi
+SST_ARGS=(--sst-channel-index "${SST_CHANNEL_INDEX}")
+if [ "${REQUIRE_FINITE_SST}" = "1" ]; then
+  SST_ARGS+=(--require-finite-sst)
+fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
   export WANDB_MODE
@@ -134,6 +142,7 @@ fi
   "${TRAIN_ARGS[@]}" \
   "${SAVE_ARGS[@]}" \
   "${CHECKPOINT_ARGS[@]}" \
+  "${SST_ARGS[@]}" \
   "${WANDB_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \

@@ -199,6 +199,8 @@ def main() -> None:
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
     rows, target_columns = load_training_rows(args)
+    if args.require_finite_sst:
+        rows = filter_rows_with_finite_sst(rows, args.sst_channel_index)
     if args.prepare_only:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
@@ -309,6 +311,37 @@ def load_backbone_checkpoint(backbone: nn.Module, checkpoint_path: Path) -> str:
         f"state={state_name}, loaded_tensors={len(loadable):,}, skipped_tensors={skipped:,}, "
         f"missing_keys={len(incompatible.missing_keys):,}, unexpected_keys={len(incompatible.unexpected_keys):,}"
     )
+
+
+def filter_rows_with_finite_sst(rows: list[dict[str, str]], sst_channel_index: int) -> list[dict[str, str]]:
+    kept = []
+    all_finite = all_nan = partial_nan = read_error = 0
+    for row in rows:
+        try:
+            with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
+                data = z["data"]
+                sst = data[sst_channel_index]
+                finite_fraction = float(np.isfinite(sst).mean())
+        except Exception:
+            read_error += 1
+            continue
+        if finite_fraction == 1.0:
+            all_finite += 1
+            kept.append(row)
+        elif finite_fraction == 0.0:
+            all_nan += 1
+        else:
+            partial_nan += 1
+    print(
+        "Finite-SST filter: "
+        f"input_rows={len(rows):,}, kept={len(kept):,}, dropped={len(rows) - len(kept):,}, "
+        f"fully_finite={all_finite:,}, all_nan={all_nan:,}, partial_nan={partial_nan:,}, "
+        f"read_error={read_error:,}, sst_channel_index={sst_channel_index}",
+        flush=True,
+    )
+    if not kept:
+        raise SystemExit("No rows remain after --require-finite-sst filtering.")
+    return kept
 
 
 def train_joint(
@@ -972,6 +1005,8 @@ def parse_args():
     parser.add_argument("--target-columns", nargs="+")
     parser.add_argument("--top-n-species", type=int, default=10)
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
+    parser.add_argument("--require-finite-sst", action="store_true", help="Drop rows whose tile SST channel contains any NaN/inf values before splitting.")
+    parser.add_argument("--sst-channel-index", type=int, default=-1, help="Tile channel index used for SST filtering; default is last channel.")
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="satellite")
     parser.add_argument("--include-metadata", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help=argparse.SUPPRESS)
