@@ -21,6 +21,9 @@ LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 FEATURE_MODE="${FEATURE_MODE:-satellite}"
 MODEL_STRUCTURE="${MODEL_STRUCTURE:-hierarchical}"
 ORDINAL_LOSS="${ORDINAL_LOSS:-ce}"
+HIERARCHICAL_TRAINING_MODE="${HIERARCHICAL_TRAINING_MODE:-joint}"
+PRESENCE_EPOCHS="${PRESENCE_EPOCHS:-0}"
+HOTSPOT_EPOCHS="${HOTSPOT_EPOCHS:-0}"
 HOTSPOT_QUANTILE="${HOTSPOT_QUANTILE:-0.75}"
 HOTSPOT_LOSS_WEIGHT="${HOTSPOT_LOSS_WEIGHT:-1.0}"
 EPOCHS="${EPOCHS:-20}"
@@ -75,6 +78,9 @@ echo "Output dir: ${OUT_DIR}"
 echo "Feature mode: ${FEATURE_MODE}"
 echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Ordinal loss: ${ORDINAL_LOSS}"
+echo "Hierarchical training mode: ${HIERARCHICAL_TRAINING_MODE}"
+echo "Presence epochs: ${PRESENCE_EPOCHS}"
+echo "Hotspot epochs: ${HOTSPOT_EPOCHS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
 echo "Head architecture: ${HEAD_ARCHITECTURE}"
 echo "Dropout: ${DROPOUT}"
@@ -132,6 +138,9 @@ fi
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \
   --ordinal-loss "${ORDINAL_LOSS}" \
+  --hierarchical-training-mode "${HIERARCHICAL_TRAINING_MODE}" \
+  --presence-epochs "${PRESENCE_EPOCHS}" \
+  --hotspot-epochs "${HOTSPOT_EPOCHS}" \
   --hotspot-quantile "${HOTSPOT_QUANTILE}" \
   --hotspot-loss-weight "${HOTSPOT_LOSS_WEIGHT}" \
   --epochs "${EPOCHS}" \

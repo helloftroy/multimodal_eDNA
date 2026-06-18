@@ -244,39 +244,41 @@ def main() -> None:
         shared_head_hidden_dim=args.shared_head_hidden_dim,
         backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
-    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
     wandb_run = init_wandb(args, target_columns, metadata_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
 
-    best_val = math.inf
-    all_metrics = []
-    for epoch in range(1, args.epochs + 1):
-        train_loss = run_epoch(model, train_loader, optimizer, device, args)
-        val_loss, val_outputs, val_bins, val_counts = evaluate(model, val_loader, device, args)
-        val_metrics = bin_metrics(val_outputs, val_bins, val_counts, target_columns, epoch, "val", args)
-        all_metrics.extend(val_metrics)
-        test_metrics = []
-        if test_loader is not None:
-            _, test_outputs, test_bins, test_counts = evaluate(model, test_loader, device, args)
-            test_metrics = bin_metrics(test_outputs, test_bins, test_counts, target_columns, epoch, "test", args)
-            all_metrics.extend(test_metrics)
-        if args.save_artifacts:
-            write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
-            write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
-        print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics)
-        log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer)
-        if val_loss < best_val:
-            best_val = val_loss
-            if args.save_artifacts:
-                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
-                write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
-        if epoch == args.epochs:
-            print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
-            if test_metrics:
-                print_metrics_table(test_metrics, f"Final test bin metrics at epoch {epoch:03d}")
-            print_final_metric_lines(val_metrics, test_metrics)
+    if args.hierarchical_training_mode == "presence_then_hotspot":
+        best_val, final_epoch = train_presence_then_hotspot(
+            model,
+            train_loader,
+            val_loader,
+            test_loader,
+            rows,
+            val_ds,
+            target_columns,
+            metadata_features,
+            dataset,
+            device,
+            args,
+            wandb_run,
+        )
+    else:
+        best_val, final_epoch = train_joint(
+            model,
+            train_loader,
+            val_loader,
+            test_loader,
+            rows,
+            val_ds,
+            target_columns,
+            metadata_features,
+            dataset,
+            device,
+            args,
+            wandb_run,
+        )
 
     if args.save_artifacts:
-        save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, args.epochs, best_val)
+        save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, final_epoch, best_val)
     if wandb_run is not None:
         wandb_run.summary["best_val_loss"] = best_val
         wandb_run.finish()
@@ -309,7 +311,167 @@ def load_backbone_checkpoint(backbone: nn.Module, checkpoint_path: Path) -> str:
     )
 
 
-def run_epoch(model, loader, optimizer, device, args) -> float:
+def train_joint(
+    model,
+    train_loader,
+    val_loader,
+    test_loader,
+    rows,
+    val_ds,
+    target_columns,
+    metadata_features,
+    dataset,
+    device,
+    args,
+    wandb_run,
+):
+    optimizer = make_optimizer(model, args)
+    best_val = math.inf
+    all_metrics = []
+    final_epoch = args.epochs
+    for epoch in range(1, args.epochs + 1):
+        train_loss = run_epoch(model, train_loader, optimizer, device, args, stage="joint")
+        val_loss, val_outputs, val_bins, val_counts = evaluate(model, val_loader, device, args, stage="joint")
+        val_metrics, test_metrics = collect_epoch_metrics(
+            model, test_loader, device, args, target_columns, epoch, val_outputs, val_bins, val_counts
+        )
+        all_metrics.extend(val_metrics)
+        all_metrics.extend(test_metrics)
+        if args.save_artifacts:
+            write_csv(args.out_dir / "bin_metrics_by_epoch.csv", all_metrics)
+            write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+        print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics, stage="joint")
+        log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer, stage="joint")
+        if val_loss < best_val:
+            best_val = val_loss
+            if args.save_artifacts:
+                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
+                write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
+        if epoch == args.epochs:
+            print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
+            if test_metrics:
+                print_metrics_table(test_metrics, f"Final test bin metrics at epoch {epoch:03d}")
+            print_final_metric_lines(val_metrics, test_metrics)
+    return best_val, final_epoch
+
+
+def train_presence_then_hotspot(
+    model,
+    train_loader,
+    val_loader,
+    test_loader,
+    rows,
+    val_ds,
+    target_columns,
+    metadata_features,
+    dataset,
+    device,
+    args,
+    wandb_run,
+):
+    if args.model_structure != "hierarchical":
+        raise SystemExit("--hierarchical-training-mode presence_then_hotspot requires --model-structure hierarchical.")
+    if model.shared_head is None:
+        raise SystemExit("--hierarchical-training-mode presence_then_hotspot requires --shared-head-hidden-dim > 0.")
+
+    presence_epochs = args.presence_epochs if args.presence_epochs > 0 else args.epochs
+    hotspot_epochs = args.hotspot_epochs if args.hotspot_epochs > 0 else args.epochs
+    print(
+        "Hierarchical training mode: presence_then_hotspot. "
+        f"Stage 1 trains shared trunk + presence head for {presence_epochs} epochs; "
+        f"stage 2 freezes trunk and trains hotspot head for {hotspot_epochs} epochs.",
+        flush=True,
+    )
+
+    set_stage_trainable(model, args, stage="presence")
+    optimizer = make_optimizer(model, args)
+    best_val = math.inf
+    global_epoch = 0
+    for stage_epoch in range(1, presence_epochs + 1):
+        global_epoch += 1
+        train_loss = run_epoch(model, train_loader, optimizer, device, args, stage="presence")
+        val_loss, val_outputs, val_bins, val_counts = evaluate(model, val_loader, device, args, stage="presence")
+        val_metrics, test_metrics = collect_epoch_metrics(
+            model, test_loader, device, args, target_columns, global_epoch, val_outputs, val_bins, val_counts
+        )
+        print_epoch_summary(global_epoch, train_loss, val_loss, val_metrics, test_metrics, stage=f"presence:{stage_epoch}")
+        log_wandb_epoch(wandb_run, global_epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer, stage="presence")
+
+    set_stage_trainable(model, args, stage="hotspot")
+    optimizer = make_optimizer(model, args)
+    final_val_metrics = []
+    final_test_metrics = []
+    final_val_outputs = final_val_bins = final_val_counts = None
+    for stage_epoch in range(1, hotspot_epochs + 1):
+        global_epoch += 1
+        train_loss = run_epoch(model, train_loader, optimizer, device, args, stage="hotspot")
+        val_loss, val_outputs, val_bins, val_counts = evaluate(model, val_loader, device, args, stage="hotspot")
+        val_metrics, test_metrics = collect_epoch_metrics(
+            model, test_loader, device, args, target_columns, global_epoch, val_outputs, val_bins, val_counts
+        )
+        final_val_metrics, final_test_metrics = val_metrics, test_metrics
+        final_val_outputs, final_val_bins, final_val_counts = val_outputs, val_bins, val_counts
+        print_epoch_summary(global_epoch, train_loss, val_loss, val_metrics, test_metrics, stage=f"hotspot:{stage_epoch}")
+        log_wandb_epoch(wandb_run, global_epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer, stage="hotspot")
+        if val_loss < best_val:
+            best_val = val_loss
+            if args.save_artifacts:
+                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, global_epoch, best_val)
+
+    if args.save_artifacts and final_val_outputs is not None:
+        write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, final_val_outputs, final_val_bins, final_val_counts, args)
+    print_metrics_table(final_val_metrics, f"Final validation bin metrics at epoch {global_epoch:03d}")
+    if final_test_metrics:
+        print_metrics_table(final_test_metrics, f"Final test bin metrics at epoch {global_epoch:03d}")
+    print_final_metric_lines(final_val_metrics, final_test_metrics)
+    return best_val, global_epoch
+
+
+def collect_epoch_metrics(model, test_loader, device, args, target_columns, epoch, val_outputs, val_bins, val_counts):
+    val_metrics = bin_metrics(val_outputs, val_bins, val_counts, target_columns, epoch, "val", args)
+    test_metrics = []
+    if test_loader is not None:
+        _, test_outputs, test_bins, test_counts = evaluate(model, test_loader, device, args, stage="joint")
+        test_metrics = bin_metrics(test_outputs, test_bins, test_counts, target_columns, epoch, "test", args)
+    return val_metrics, test_metrics
+
+
+def make_optimizer(model, args):
+    params = [param for param in model.parameters() if param.requires_grad]
+    if not params:
+        raise RuntimeError("No trainable parameters for current training stage.")
+    return torch.optim.AdamW(params, lr=args.lr, weight_decay=args.weight_decay)
+
+
+def set_stage_trainable(model, args, stage: str) -> None:
+    for param in model.parameters():
+        param.requires_grad = False
+    if stage == "presence":
+        set_module_trainable(model.backbone, args.train_backbone)
+        set_module_trainable(model.metadata_encoder, True)
+        set_module_trainable(model.shared_head, True)
+        set_module_trainable(model.presence_head, True)
+        set_module_trainable(model.hotspot_head, False)
+    elif stage == "hotspot":
+        set_module_trainable(model.backbone, False)
+        set_module_trainable(model.metadata_encoder, False)
+        set_module_trainable(model.shared_head, False)
+        set_module_trainable(model.presence_head, False)
+        set_module_trainable(model.hotspot_head, True)
+    else:
+        raise ValueError(stage)
+    trainable_count = sum(param.numel() for param in model.parameters() if param.requires_grad)
+    print(f"Training stage '{stage}' trainable parameters: {trainable_count:,}", flush=True)
+
+
+def set_module_trainable(module, trainable: bool) -> None:
+    if module is None:
+        return
+    for param in module.parameters():
+        param.requires_grad = trainable
+
+
+def run_epoch(model, loader, optimizer, device, args, stage: str = "joint") -> float:
     model.train()
     total = 0.0
     total_n = 0
@@ -320,7 +482,7 @@ def run_epoch(model, loader, optimizer, device, args) -> float:
         bins = bins.to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
         outputs = model(pixel_values, metadata)
-        loss = bin_loss(outputs, bins, args)
+        loss = bin_loss(outputs, bins, args, stage=stage)
         loss.backward()
         optimizer.step()
         n = bins.shape[0]
@@ -330,7 +492,7 @@ def run_epoch(model, loader, optimizer, device, args) -> float:
 
 
 @torch.no_grad()
-def evaluate(model, loader, device, args):
+def evaluate(model, loader, device, args, stage: str = "joint"):
     model.eval()
     total = 0.0
     total_n = 0
@@ -343,7 +505,7 @@ def evaluate(model, loader, device, args):
         metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
         bins_device = bins.to(device, non_blocking=True)
         outputs = model(pixel_values, metadata)
-        loss = bin_loss(outputs, bins_device, args)
+        loss = bin_loss(outputs, bins_device, args, stage=stage)
         total += float(loss) * bins.shape[0]
         total_n += bins.shape[0]
         output_batches.append(outputs_to_numpy(outputs, args))
@@ -352,7 +514,7 @@ def evaluate(model, loader, device, args):
     return total / max(total_n, 1), concat_outputs(output_batches, args), np.concatenate(bin_batches), np.concatenate(count_batches)
 
 
-def bin_loss(outputs, bins, args):
+def bin_loss(outputs, bins, args, stage: str = "joint"):
     if args.model_structure == "hierarchical":
         presence_logits, hotspot_logits = outputs
         presence = (bins > 0).float()
@@ -360,11 +522,15 @@ def bin_loss(outputs, bins, args):
         presence_target = smooth_binary_targets(presence, args.label_smoothing)
         hotspot_target = smooth_binary_targets(hotspot, args.label_smoothing)
         presence_loss = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence_target)
+        if stage == "presence":
+            return presence_loss
         present_mask = presence > 0.5
         if present_mask.any():
             hotspot_loss = nn.functional.binary_cross_entropy_with_logits(hotspot_logits[present_mask], hotspot_target[present_mask])
         else:
             hotspot_loss = hotspot_logits.sum() * 0.0
+        if stage == "hotspot":
+            return hotspot_loss
         return presence_loss + args.hotspot_loss_weight * hotspot_loss
     if args.ordinal_loss == "ce":
         logits = outputs
@@ -597,12 +763,12 @@ def save_checkpoint(path, model, args, target_columns, metadata_features, datase
     )
 
 
-def print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics):
+def print_epoch_summary(epoch, train_loss, val_loss, val_metrics, test_metrics, stage: str = "joint"):
     val_presence = mean_metric(val_metrics, "presence_auroc")
     val_hotspot = mean_metric(val_metrics, "hotspot_auprc_present_only")
     val_acc = mean_metric(val_metrics, "bin_accuracy")
     msg = (
-        f"epoch {epoch:03d} train_loss={train_loss:.5f} val_loss={val_loss:.5f} "
+        f"epoch {epoch:03d} stage={stage} train_loss={train_loss:.5f} val_loss={val_loss:.5f} "
         f"val_presence_auroc={format_metric(val_presence)} "
         f"val_hotspot_auprc_present={format_metric(val_hotspot)} "
         f"val_bin_accuracy={format_metric(val_acc)}"
@@ -669,11 +835,15 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         "ordinal_loss": args.ordinal_loss,
         "hotspot_quantile": args.hotspot_quantile,
         "hotspot_loss_weight": args.hotspot_loss_weight,
+        "hierarchical_training_mode": args.hierarchical_training_mode,
+        "presence_epochs": args.presence_epochs,
+        "hotspot_epochs": args.hotspot_epochs,
         "epochs": args.epochs,
         "batch_size": args.batch_size,
         "learning_rate": args.lr,
         "weight_decay": args.weight_decay,
         "hidden_dim": args.hidden_dim,
+        "shared_head_hidden_dim": args.shared_head_hidden_dim,
         "head_architecture": args.head_architecture,
         "dropout": args.dropout,
         "label_smoothing": args.label_smoothing,
@@ -708,11 +878,12 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         return None
 
 
-def log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer):
+def log_wandb_epoch(wandb_run, epoch, train_loss, val_loss, val_metrics, test_metrics, optimizer, stage: str = "joint"):
     if wandb_run is None:
         return
     payload = {
         "epoch": epoch,
+        "stage": stage,
         "train/loss": train_loss,
         "val/loss": val_loss,
         "lr": optimizer.param_groups[0]["lr"] if optimizer.param_groups else math.nan,
@@ -823,6 +994,9 @@ def parse_args():
     parser.add_argument("--backbone-checkpoint", type=Path, help="Optional continued-pretraining checkpoint with backbone_merged_state_dict or backbone_state_dict.")
     parser.add_argument("--model-structure", choices=["single", "hierarchical"], default="hierarchical")
     parser.add_argument("--ordinal-loss", choices=["ce", "coral"], default="ce")
+    parser.add_argument("--hierarchical-training-mode", choices=["joint", "presence_then_hotspot"], default="joint")
+    parser.add_argument("--presence-epochs", type=int, default=0, help="Stage-1 epochs for --hierarchical-training-mode presence_then_hotspot. Defaults to --epochs when 0.")
+    parser.add_argument("--hotspot-epochs", type=int, default=0, help="Stage-2 epochs for --hierarchical-training-mode presence_then_hotspot. Defaults to --epochs when 0.")
     parser.add_argument("--hotspot-quantile", type=float, default=0.75)
     parser.add_argument("--hotspot-loss-weight", type=float, default=1.0)
     parser.add_argument("--epochs", type=int, default=20)
