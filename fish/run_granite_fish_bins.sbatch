@@ -42,6 +42,8 @@ REQUIRE_FINITE_SST="${REQUIRE_FINITE_SST:-0}"
 SST_CHANNEL_INDEX="${SST_CHANNEL_INDEX:--1}"
 TRAIN_BACKBONE="${TRAIN_BACKBONE:-0}"
 SHARED_HEAD_HIDDEN_DIM="${SHARED_HEAD_HIDDEN_DIM:-0}"
+POOLING_MODE="${POOLING_MODE:-mean}"
+NUM_SPATIAL_TOKENS="${NUM_SPATIAL_TOKENS:-4}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
 WANDB="${WANDB:-0}"
@@ -85,6 +87,8 @@ echo "Presence epochs: ${PRESENCE_EPOCHS}"
 echo "Hotspot epochs: ${HOTSPOT_EPOCHS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
 echo "Head architecture: ${HEAD_ARCHITECTURE}"
+echo "Pooling mode: ${POOLING_MODE}"
+echo "Number of spatial tokens: ${NUM_SPATIAL_TOKENS}"
 echo "Dropout: ${DROPOUT}"
 echo "Label smoothing: ${LABEL_SMOOTHING}"
 echo "Require finite SST: ${REQUIRE_FINITE_SST}"
@@ -164,6 +168,8 @@ fi
   --val-fraction "${VAL_FRACTION}" \
   --test-fraction "${TEST_FRACTION}" \
   --nan-fill-value "${NAN_FILL_VALUE}" \
-  --shared-head-hidden-dim "${SHARED_HEAD_HIDDEN_DIM}"
+  --shared-head-hidden-dim "${SHARED_HEAD_HIDDEN_DIM}" \
+  --pooling-mode "${POOLING_MODE}" \
+  --num-spatial-tokens "${NUM_SPATIAL_TOKENS}"
 
 echo "Job finished: $(date)"

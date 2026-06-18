@@ -56,6 +56,92 @@ except ModuleNotFoundError:
 BIN_NAMES = ("zero", "present", "hotspot")
 
 
+class AttentionPool(nn.Module):
+    def __init__(self, embed_dim: int) -> None:
+        super().__init__()
+        self.query = nn.Parameter(torch.zeros(embed_dim))
+        nn.init.normal_(self.query, std=0.02)
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        weights = torch.softmax(tokens @ self.query, dim=1)
+        return torch.sum(tokens * weights.unsqueeze(-1), dim=1)
+
+
+def pool_backbone_features(
+    outputs,
+    pooling_mode: str,
+    attention_pool: AttentionPool | None,
+    num_spatial_tokens: int,
+) -> torch.Tensor:
+    if pooling_mode == "mean":
+        return pool_encoder_outputs(outputs)
+
+    tokens = encoder_outputs_to_tokens(outputs)
+    spatial_tokens = drop_cls_token_if_present(tokens)
+
+    if pooling_mode == "cls":
+        return tokens[:, 0, :]
+    if pooling_mode == "attention":
+        if attention_pool is None:
+            raise RuntimeError("Attention pooling was requested but the attention pool module is missing.")
+        return attention_pool(spatial_tokens)
+    if pooling_mode == "spatial_tokens":
+        return select_spatial_tokens(spatial_tokens, num_spatial_tokens).flatten(start_dim=1)
+    raise ValueError(f"Unsupported pooling mode: {pooling_mode}")
+
+
+def encoder_outputs_to_tokens(outputs) -> torch.Tensor:
+    if isinstance(outputs, dict):
+        for key in ("last_hidden_state", "features", "x", "out"):
+            if key in outputs:
+                outputs = outputs[key]
+                break
+        else:
+            outputs = next(value for value in outputs.values() if isinstance(value, torch.Tensor))
+
+    if hasattr(outputs, "last_hidden_state") and outputs.last_hidden_state is not None:
+        x = outputs.last_hidden_state
+    elif isinstance(outputs, (tuple, list)):
+        x = outputs[-1]
+    else:
+        x = outputs
+
+    if x.ndim == 5:
+        return x.flatten(2).transpose(1, 2)
+    if x.ndim == 4:
+        return x.flatten(2).transpose(1, 2)
+    if x.ndim == 3:
+        return x
+    if x.ndim == 2:
+        return x.unsqueeze(1)
+    raise RuntimeError(f"Do not know how to make tokens from backbone output with shape {tuple(x.shape)}")
+
+
+def drop_cls_token_if_present(tokens: torch.Tensor) -> torch.Tensor:
+    token_count = tokens.shape[1]
+    if token_count > 1 and is_square(token_count - 1):
+        return tokens[:, 1:, :]
+    return tokens
+
+
+def select_spatial_tokens(tokens: torch.Tensor, count: int) -> torch.Tensor:
+    if count < 1:
+        raise ValueError("--num-spatial-tokens must be >= 1 when using --pooling-mode spatial_tokens.")
+    token_count = tokens.shape[1]
+    if token_count == count:
+        return tokens
+    if token_count > count:
+        indices = torch.linspace(0, token_count - 1, steps=count, device=tokens.device).round().long()
+        return tokens.index_select(1, indices)
+    pad = tokens[:, -1:, :].expand(-1, count - token_count, -1)
+    return torch.cat([tokens, pad], dim=1)
+
+
+def is_square(value: int) -> bool:
+    root = int(math.sqrt(value))
+    return root * root == value
+
+
 class FishBinDataset(Dataset):
     def __init__(
         self,
@@ -119,12 +205,16 @@ class GraniteFishBinClassifier(nn.Module):
         metadata_embedding_dim: int,
         metadata_only: bool,
         shared_head_hidden_dim: int,
+        pooling_mode: str,
+        num_spatial_tokens: int,
         backbone_checkpoint: Path | None = None,
     ) -> None:
         super().__init__()
         self.model_structure = model_structure
         self.ordinal_loss = ordinal_loss
         self.metadata_only = metadata_only
+        self.pooling_mode = pooling_mode
+        self.num_spatial_tokens = num_spatial_tokens
         self.backbone = None
         if not metadata_only:
             self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
@@ -135,7 +225,16 @@ class GraniteFishBinClassifier(nn.Module):
                 for param in self.backbone.parameters():
                     param.requires_grad = False
 
-        head_input_dim = 0 if metadata_only else BACKBONE_EMBED_DIM
+        self.attention_pool = None
+        if not metadata_only and pooling_mode == "attention":
+            self.attention_pool = AttentionPool(BACKBONE_EMBED_DIM)
+
+        if metadata_only:
+            head_input_dim = 0
+        elif pooling_mode == "spatial_tokens":
+            head_input_dim = BACKBONE_EMBED_DIM * num_spatial_tokens
+        else:
+            head_input_dim = BACKBONE_EMBED_DIM
         self.metadata_encoder = None
         if metadata_dim:
             self.metadata_encoder = nn.Sequential(
@@ -179,7 +278,12 @@ class GraniteFishBinClassifier(nn.Module):
             features = self.metadata_encoder(metadata)
         else:
             outputs = call_backbone_encoder(self.backbone, pixel_values)
-            features = pool_encoder_outputs(outputs)
+            features = pool_backbone_features(
+                outputs,
+                pooling_mode=self.pooling_mode,
+                attention_pool=self.attention_pool,
+                num_spatial_tokens=self.num_spatial_tokens,
+            )
             if self.metadata_encoder is not None:
                 if metadata is None:
                     raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
@@ -244,6 +348,8 @@ def main() -> None:
         metadata_embedding_dim=args.metadata_embedding_dim,
         metadata_only=args.metadata_only,
         shared_head_hidden_dim=args.shared_head_hidden_dim,
+        pooling_mode=args.pooling_mode,
+        num_spatial_tokens=args.num_spatial_tokens,
         backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
     wandb_run = init_wandb(args, target_columns, metadata_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
@@ -877,6 +983,8 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         "weight_decay": args.weight_decay,
         "hidden_dim": args.hidden_dim,
         "shared_head_hidden_dim": args.shared_head_hidden_dim,
+        "pooling_mode": args.pooling_mode,
+        "num_spatial_tokens": args.num_spatial_tokens,
         "head_architecture": args.head_architecture,
         "dropout": args.dropout,
         "label_smoothing": args.label_smoothing,
@@ -1014,6 +1122,8 @@ def parse_args():
     parser.add_argument("--metadata-hidden-dim", type=int, default=64)
     parser.add_argument("--metadata-embedding-dim", type=int, default=64)
     parser.add_argument("--shared-head-hidden-dim", type=int, default=0)
+    parser.add_argument("--pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="mean")
+    parser.add_argument("--num-spatial-tokens", type=int, default=4, help="Number of spatial tokens to flatten when --pooling-mode spatial_tokens.")
     parser.add_argument("--skip-sst-summary", action="store_true")
     parser.add_argument("--event-id-column", default="REFERENCE")
     parser.add_argument("--year-column", default="YEAR")
