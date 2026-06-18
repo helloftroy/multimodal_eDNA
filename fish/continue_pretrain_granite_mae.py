@@ -188,6 +188,7 @@ def main() -> None:
     state = TrainState()
     log_path = args.out_dir / "training_log.csv"
     init_log(log_path)
+    wandb_run = init_wandb(args, len(train_paths), len(val_paths), trainable_param_count, total_param_count, total_steps)
 
     start_time = time.time()
     last_log_time = start_time
@@ -210,6 +211,7 @@ def main() -> None:
             if stop_after_seconds is not None and time.time() - start_time >= stop_after_seconds:
                 print("Reached wall-clock safety limit; saving and stopping.", flush=True)
                 save_checkpoint(args.out_dir, "checkpoint_walltime.pt", backbone, decoder, optimizer, scheduler, state, args)
+                finish_wandb(wandb_run, state)
                 return
 
             batch = batch.to(device, non_blocking=True)
@@ -261,6 +263,7 @@ def main() -> None:
                     "trainable_params": trainable_param_count,
                 }
                 append_log(log_path, row)
+                log_wandb_step(wandb_run, row)
                 print(
                     "step={step:,} train_loss={train_loss:.6f} val_loss={val} "
                     "lr={lr:.3g} sec/step={sps:.3f} elapsed_h={elapsed:.2f}".format(
@@ -290,9 +293,16 @@ def main() -> None:
                     next_save_time = now + args.save_every_minutes * 60.0
 
         state.epoch += 1
+        save_checkpoint(
+            args.out_dir,
+            f"checkpoint_epoch{state.epoch:04d}.pt",
+            backbone, decoder, optimizer, scheduler, state, args,
+        )
+        save_checkpoint(args.out_dir, "checkpoint_latest.pt", backbone, decoder, optimizer, scheduler, state, args)
 
     save_checkpoint(args.out_dir, "checkpoint_final.pt", backbone, decoder, optimizer, scheduler, state, args)
     save_checkpoint(args.out_dir, "checkpoint_latest.pt", backbone, decoder, optimizer, scheduler, state, args)
+    finish_wandb(wandb_run, state)
     print(f"Finished. Outputs: {args.out_dir}", flush=True)
 
 
@@ -337,6 +347,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-batches", type=int, default=50)
     parser.add_argument("--save-every-steps", type=int, default=2000)
     parser.add_argument("--save-every-minutes", type=float, default=180.0)
+    parser.add_argument("--wandb", action="store_true", help="Log MAE pretraining metrics to Weights & Biases. If import/init fails, training continues without W&B.")
+    parser.add_argument("--wandb-entity", default="parkmhelen-national-oceanic-and-atmospheric-administration")
+    parser.add_argument("--wandb-project", default="granite-mae-pretraining")
+    parser.add_argument("--wandb-mode", choices=("offline", "online", "disabled"), default=os.environ.get("WANDB_MODE", "offline"))
+    parser.add_argument("--wandb-run-name", default="")
+    parser.add_argument("--wandb-group", default="")
+    parser.add_argument("--wandb-tags", nargs="+")
     args = parser.parse_args()
     if not 0.0 < args.mask_ratio < 1.0:
         raise SystemExit("--mask-ratio must be between 0 and 1.")
@@ -695,6 +712,87 @@ def append_log(path: Path, row: dict) -> None:
     with path.open("a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(row.keys()))
         writer.writerow(row)
+
+
+def init_wandb(
+    args: argparse.Namespace,
+    train_tiles: int,
+    val_tiles: int,
+    trainable_param_count: int,
+    total_param_count: int,
+    total_steps: int,
+):
+    if not args.wandb:
+        return None
+    try:
+        import wandb
+    except ImportError as exc:
+        print(f"W&B disabled: wandb import failed: {exc}", flush=True)
+        return None
+
+    config = {
+        **to_jsonable(vars(args)),
+        "train_tiles": train_tiles,
+        "val_tiles": val_tiles,
+        "trainable_params": trainable_param_count,
+        "total_params": total_param_count,
+        "total_steps": total_steps,
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID", ""),
+    }
+    try:
+        run = wandb.init(
+            entity=args.wandb_entity,
+            project=args.wandb_project,
+            name=args.wandb_run_name or None,
+            group=args.wandb_group or None,
+            tags=args.wandb_tags or None,
+            mode=args.wandb_mode,
+            config=config,
+        )
+        print(
+            f"W&B enabled: mode={args.wandb_mode} entity={args.wandb_entity} "
+            f"project={args.wandb_project} name={run.name if run is not None else '<unknown>'}",
+            flush=True,
+        )
+        return run
+    except Exception as exc:
+        print(f"W&B disabled: wandb.init failed: {exc}", flush=True)
+        return None
+
+
+def log_wandb_step(wandb_run, row: dict) -> None:
+    if wandb_run is None:
+        return
+    payload = {
+        "epoch": row["epoch"],
+        "train/loss": row["train_loss"],
+        "lr": row["lr"],
+        "perf/seconds_per_step_recent": row["seconds_per_step_recent"],
+        "perf/tiles_per_sec_recent": row["tiles_per_sec_recent"],
+        "time/elapsed_hours": row["elapsed_hours"],
+        "time/estimated_steps_48h": row["estimated_steps_48h"],
+        "mask_ratio": row["mask_ratio"],
+        "trainable_params": row["trainable_params"],
+    }
+    if row.get("val_loss") != "":
+        payload["val/loss"] = row["val_loss"]
+    try:
+        wandb_run.log(payload, step=int(row["step"]))
+    except Exception as exc:
+        print(f"W&B warning: run.log failed at step {row['step']}: {exc}", flush=True)
+
+
+def finish_wandb(wandb_run, state: TrainState) -> None:
+    if wandb_run is None:
+        return
+    try:
+        wandb_run.summary["final_step"] = state.step
+        wandb_run.summary["final_epoch"] = state.epoch
+        if state.best_val_loss is not None:
+            wandb_run.summary["best_val_loss"] = state.best_val_loss
+        wandb_run.finish()
+    except Exception as exc:
+        print(f"W&B warning: run.finish failed: {exc}", flush=True)
 
 
 def save_checkpoint(
