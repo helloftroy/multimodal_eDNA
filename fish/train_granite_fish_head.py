@@ -807,7 +807,19 @@ def resolve_metadata_features(args: argparse.Namespace, rows: list[dict[str, str
 
 
 def is_derived_metadata_feature(feature: str) -> bool:
-    return feature in {"fish_month_sin", "fish_month_cos", "tile_month_sin", "tile_month_cos"}
+    return (
+        feature in {
+            "fish_month_sin",
+            "fish_month_cos",
+            "tile_month_sin",
+            "tile_month_cos",
+            "fish_dayofyear_sin",
+            "fish_dayofyear_cos",
+            "tile_dayofyear_sin",
+            "tile_dayofyear_cos",
+        }
+        or parse_coordinate_basis_feature(feature) is not None
+    )
 
 
 def metadata_vector(
@@ -849,6 +861,20 @@ def metadata_feature_value(row: dict[str, str], feature: str) -> float:
         return month_circular_feature(row.get("tile_date", ""), "sin")
     if feature == "tile_month_cos":
         return month_circular_feature(row.get("tile_date", ""), "cos")
+    if feature == "fish_dayofyear_sin":
+        return dayofyear_circular_feature(row.get("fish_time", ""), "sin")
+    if feature == "fish_dayofyear_cos":
+        return dayofyear_circular_feature(row.get("fish_time", ""), "cos")
+    if feature == "tile_dayofyear_sin":
+        return dayofyear_circular_feature(row.get("tile_date", ""), "sin")
+    if feature == "tile_dayofyear_cos":
+        return dayofyear_circular_feature(row.get("tile_date", ""), "cos")
+    coordinate_basis = parse_coordinate_basis_feature(feature)
+    if coordinate_basis is not None:
+        source, axis, component, frequency = coordinate_basis
+        row_key = f"{source}_{axis}"
+        value = parse_float(row.get(row_key, "0"))
+        return coordinate_circular_feature(value, axis, component, frequency)
     return parse_float(row.get(feature, "0"))
 
 
@@ -858,6 +884,44 @@ def month_circular_feature(text: str, component: str) -> float:
     except Exception:
         return 0.0
     angle = 2.0 * math.pi * (month - 1) / 12.0
+    return math.sin(angle) if component == "sin" else math.cos(angle)
+
+
+def dayofyear_circular_feature(text: str, component: str) -> float:
+    try:
+        day_of_year = parse_utc(text).timetuple().tm_yday
+    except Exception:
+        return 0.0
+    angle = 2.0 * math.pi * (day_of_year - 1) / 365.25
+    return math.sin(angle) if component == "sin" else math.cos(angle)
+
+
+def parse_coordinate_basis_feature(feature: str) -> tuple[str, str, str, int] | None:
+    parts = feature.split("_")
+    if len(parts) != 4:
+        return None
+    source, axis, component, frequency_text = parts
+    if source not in {"fish", "tile"} or axis not in {"lat", "lon"} or component not in {"sin", "cos"}:
+        return None
+    if not frequency_text.startswith("f"):
+        return None
+    try:
+        frequency = int(frequency_text[1:])
+    except ValueError:
+        return None
+    if frequency < 1:
+        return None
+    return source, axis, component, frequency
+
+
+def coordinate_circular_feature(value: float, axis: str, component: str, frequency: int) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    if axis == "lat":
+        scaled = (max(-90.0, min(90.0, value)) + 90.0) / 180.0
+    else:
+        scaled = ((value + 180.0) % 360.0) / 360.0
+    angle = 2.0 * math.pi * frequency * scaled
     return math.sin(angle) if component == "sin" else math.cos(angle)
 
 
