@@ -22,13 +22,6 @@ FEATURE_MODE="${FEATURE_MODE:-satellite}"
 MODEL_STRUCTURE="${MODEL_STRUCTURE:-hierarchical}"
 ORDINAL_LOSS="${ORDINAL_LOSS:-ce}"
 HIERARCHICAL_TRAINING_MODE="${HIERARCHICAL_TRAINING_MODE:-joint}"
-HIERARCHICAL_HEAD_MODE="${HIERARCHICAL_HEAD_MODE:-shared}"
-PRESENCE_POOLING_MODE="${PRESENCE_POOLING_MODE:-spatial_tokens}"
-PRESENCE_NUM_SPATIAL_TOKENS="${PRESENCE_NUM_SPATIAL_TOKENS:-16}"
-PRESENCE_BRANCH_HIDDEN_DIM="${PRESENCE_BRANCH_HIDDEN_DIM:-384}"
-HOTSPOT_POOLING_MODE="${HOTSPOT_POOLING_MODE:-attention}"
-HOTSPOT_NUM_SPATIAL_TOKENS="${HOTSPOT_NUM_SPATIAL_TOKENS:-4}"
-HOTSPOT_BRANCH_HIDDEN_DIM="${HOTSPOT_BRANCH_HIDDEN_DIM:-128}"
 PRESENCE_EPOCHS="${PRESENCE_EPOCHS:-0}"
 HOTSPOT_EPOCHS="${HOTSPOT_EPOCHS:-0}"
 HOTSPOT_QUANTILE="${HOTSPOT_QUANTILE:-0.75}"
@@ -93,13 +86,6 @@ echo "Feature mode: ${FEATURE_MODE}"
 echo "Model structure: ${MODEL_STRUCTURE}"
 echo "Ordinal loss: ${ORDINAL_LOSS}"
 echo "Hierarchical training mode: ${HIERARCHICAL_TRAINING_MODE}"
-echo "Hierarchical head mode: ${HIERARCHICAL_HEAD_MODE}"
-echo "Presence pooling mode: ${PRESENCE_POOLING_MODE}"
-echo "Presence spatial tokens: ${PRESENCE_NUM_SPATIAL_TOKENS}"
-echo "Presence branch hidden dim: ${PRESENCE_BRANCH_HIDDEN_DIM}"
-echo "Hotspot pooling mode: ${HOTSPOT_POOLING_MODE}"
-echo "Hotspot spatial tokens: ${HOTSPOT_NUM_SPATIAL_TOKENS}"
-echo "Hotspot branch hidden dim: ${HOTSPOT_BRANCH_HIDDEN_DIM}"
 echo "Presence epochs: ${PRESENCE_EPOCHS}"
 echo "Hotspot epochs: ${HOTSPOT_EPOCHS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
@@ -178,13 +164,6 @@ fi
   --model-structure "${MODEL_STRUCTURE}" \
   --ordinal-loss "${ORDINAL_LOSS}" \
   --hierarchical-training-mode "${HIERARCHICAL_TRAINING_MODE}" \
-  --hierarchical-head-mode "${HIERARCHICAL_HEAD_MODE}" \
-  --presence-pooling-mode "${PRESENCE_POOLING_MODE}" \
-  --presence-num-spatial-tokens "${PRESENCE_NUM_SPATIAL_TOKENS}" \
-  --presence-branch-hidden-dim "${PRESENCE_BRANCH_HIDDEN_DIM}" \
-  --hotspot-pooling-mode "${HOTSPOT_POOLING_MODE}" \
-  --hotspot-num-spatial-tokens "${HOTSPOT_NUM_SPATIAL_TOKENS}" \
-  --hotspot-branch-hidden-dim "${HOTSPOT_BRANCH_HIDDEN_DIM}" \
   --presence-epochs "${PRESENCE_EPOCHS}" \
   --hotspot-epochs "${HOTSPOT_EPOCHS}" \
   --hotspot-quantile "${HOTSPOT_QUANTILE}" \

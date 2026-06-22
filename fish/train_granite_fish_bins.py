@@ -207,13 +207,6 @@ class GraniteFishBinClassifier(nn.Module):
         shared_head_hidden_dim: int,
         pooling_mode: str,
         num_spatial_tokens: int,
-        hierarchical_head_mode: str,
-        presence_pooling_mode: str,
-        presence_num_spatial_tokens: int,
-        presence_branch_hidden_dim: int,
-        hotspot_pooling_mode: str,
-        hotspot_num_spatial_tokens: int,
-        hotspot_branch_hidden_dim: int,
         backbone_checkpoint: Path | None = None,
     ) -> None:
         super().__init__()
@@ -222,11 +215,6 @@ class GraniteFishBinClassifier(nn.Module):
         self.metadata_only = metadata_only
         self.pooling_mode = pooling_mode
         self.num_spatial_tokens = num_spatial_tokens
-        self.hierarchical_head_mode = hierarchical_head_mode
-        self.presence_pooling_mode = presence_pooling_mode
-        self.presence_num_spatial_tokens = presence_num_spatial_tokens
-        self.hotspot_pooling_mode = hotspot_pooling_mode
-        self.hotspot_num_spatial_tokens = hotspot_num_spatial_tokens
         self.backbone = None
         if not metadata_only:
             self.backbone, load_summary = build_granite_backbone(model_name, local_files_only)
@@ -240,13 +228,6 @@ class GraniteFishBinClassifier(nn.Module):
         self.attention_pool = None
         if not metadata_only and pooling_mode == "attention":
             self.attention_pool = AttentionPool(BACKBONE_EMBED_DIM)
-        self.presence_attention_pool = None
-        self.hotspot_attention_pool = None
-        if not metadata_only and hierarchical_head_mode == "dual_pool":
-            if presence_pooling_mode == "attention":
-                self.presence_attention_pool = AttentionPool(BACKBONE_EMBED_DIM)
-            if hotspot_pooling_mode == "attention":
-                self.hotspot_attention_pool = AttentionPool(BACKBONE_EMBED_DIM)
 
         if metadata_only:
             head_input_dim = 0
@@ -254,8 +235,9 @@ class GraniteFishBinClassifier(nn.Module):
             head_input_dim = BACKBONE_EMBED_DIM * num_spatial_tokens
         else:
             head_input_dim = BACKBONE_EMBED_DIM
-        def make_metadata_encoder():
-            return nn.Sequential(
+        self.metadata_encoder = None
+        if metadata_dim:
+            self.metadata_encoder = nn.Sequential(
                 nn.LayerNorm(metadata_dim),
                 nn.Linear(metadata_dim, metadata_hidden_dim),
                 nn.GELU(),
@@ -263,24 +245,13 @@ class GraniteFishBinClassifier(nn.Module):
                 nn.Linear(metadata_hidden_dim, metadata_embedding_dim),
                 nn.GELU(),
             )
-
-        self.metadata_encoder = None
-        self.presence_metadata_encoder = None
-        self.hotspot_metadata_encoder = None
-        if metadata_dim and model_structure == "hierarchical" and hierarchical_head_mode == "dual_pool":
-            self.presence_metadata_encoder = make_metadata_encoder()
-            self.hotspot_metadata_encoder = make_metadata_encoder()
-        elif metadata_dim:
-            self.metadata_encoder = make_metadata_encoder()
             head_input_dim += metadata_embedding_dim
-        if metadata_only and self.metadata_encoder is None and self.presence_metadata_encoder is None:
+        if metadata_only and self.metadata_encoder is None:
             raise ValueError("Metadata-only model requires metadata_dim > 0.")
 
         self.shared_head = None
-        self.presence_branch = None
-        self.hotspot_branch = None
         head_dim = head_input_dim
-        if shared_head_hidden_dim > 0 and hierarchical_head_mode != "dual_pool":
+        if shared_head_hidden_dim > 0:
             self.shared_head = nn.Sequential(
                 nn.LayerNorm(head_input_dim),
                 nn.Linear(head_input_dim, shared_head_hidden_dim),
@@ -296,61 +267,11 @@ class GraniteFishBinClassifier(nn.Module):
             outputs_per_target = 2 if ordinal_loss == "coral" else 3
             self.bin_head = make_head(out_dim * outputs_per_target)
             self.outputs_per_target = outputs_per_target
-        elif hierarchical_head_mode == "dual_pool":
-            presence_input_dim = self.branch_input_dim(
-                metadata_only=metadata_only,
-                pooling_mode=presence_pooling_mode,
-                num_spatial_tokens=presence_num_spatial_tokens,
-                metadata_dim=metadata_dim,
-                metadata_embedding_dim=metadata_embedding_dim,
-            )
-            hotspot_input_dim = self.branch_input_dim(
-                metadata_only=metadata_only,
-                pooling_mode=hotspot_pooling_mode,
-                num_spatial_tokens=hotspot_num_spatial_tokens,
-                metadata_dim=metadata_dim,
-                metadata_embedding_dim=metadata_embedding_dim,
-            )
-            self.presence_branch = nn.Sequential(
-                nn.LayerNorm(presence_input_dim),
-                nn.Linear(presence_input_dim, presence_branch_hidden_dim),
-                nn.GELU(),
-                nn.Dropout(dropout),
-            )
-            self.hotspot_branch = nn.Sequential(
-                nn.LayerNorm(hotspot_input_dim),
-                nn.Linear(hotspot_input_dim, hotspot_branch_hidden_dim),
-                nn.GELU(),
-                nn.Dropout(dropout),
-            )
-            self.presence_head = make_prediction_head(presence_branch_hidden_dim, hidden_dim, out_dim, dropout, head_architecture)
-            self.hotspot_head = make_prediction_head(hotspot_branch_hidden_dim, hotspot_branch_hidden_dim, out_dim, dropout, head_architecture)
         else:
             self.presence_head = make_head(out_dim)
             self.hotspot_head = make_head(out_dim)
 
-    @staticmethod
-    def branch_input_dim(
-        metadata_only: bool,
-        pooling_mode: str,
-        num_spatial_tokens: int,
-        metadata_dim: int,
-        metadata_embedding_dim: int,
-    ) -> int:
-        if metadata_only:
-            dim = 0
-        elif pooling_mode == "spatial_tokens":
-            dim = BACKBONE_EMBED_DIM * num_spatial_tokens
-        else:
-            dim = BACKBONE_EMBED_DIM
-        if metadata_dim:
-            dim += metadata_embedding_dim
-        return dim
-
     def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
-        if self.model_structure == "hierarchical" and self.hierarchical_head_mode == "dual_pool":
-            return self.forward_dual_pool(pixel_values, metadata)
-
         if self.metadata_only:
             if metadata is None:
                 raise ValueError("Metadata-only model requires metadata.")
@@ -373,51 +294,6 @@ class GraniteFishBinClassifier(nn.Module):
             logits = self.bin_head(features)
             return logits.reshape(logits.shape[0], -1, self.outputs_per_target)
         return self.presence_head(features), self.hotspot_head(features)
-
-    def forward_dual_pool(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
-        outputs = None if self.metadata_only else call_backbone_encoder(self.backbone, pixel_values)
-        presence_features = self.branch_features(
-            outputs,
-            metadata,
-            pooling_mode=self.presence_pooling_mode,
-            attention_pool=self.presence_attention_pool,
-            num_spatial_tokens=self.presence_num_spatial_tokens,
-            metadata_encoder=self.presence_metadata_encoder,
-        )
-        hotspot_features = self.branch_features(
-            outputs,
-            metadata,
-            pooling_mode=self.hotspot_pooling_mode,
-            attention_pool=self.hotspot_attention_pool,
-            num_spatial_tokens=self.hotspot_num_spatial_tokens,
-            metadata_encoder=self.hotspot_metadata_encoder,
-        )
-        return self.presence_head(self.presence_branch(presence_features)), self.hotspot_head(self.hotspot_branch(hotspot_features))
-
-    def branch_features(
-        self,
-        outputs,
-        metadata: torch.Tensor | None,
-        pooling_mode: str,
-        attention_pool: AttentionPool | None,
-        num_spatial_tokens: int,
-        metadata_encoder: nn.Module | None,
-    ) -> torch.Tensor:
-        if self.metadata_only:
-            if metadata is None or metadata_encoder is None:
-                raise ValueError("Metadata-only dual-pool model requires metadata.")
-            return metadata_encoder(metadata)
-        features = pool_backbone_features(
-            outputs,
-            pooling_mode=pooling_mode,
-            attention_pool=attention_pool,
-            num_spatial_tokens=num_spatial_tokens,
-        )
-        if metadata_encoder is not None:
-            if metadata is None:
-                raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
-            features = torch.cat([features, metadata_encoder(metadata)], dim=1)
-        return features
 
 
 def main() -> None:
@@ -474,13 +350,6 @@ def main() -> None:
         shared_head_hidden_dim=args.shared_head_hidden_dim,
         pooling_mode=args.pooling_mode,
         num_spatial_tokens=args.num_spatial_tokens,
-        hierarchical_head_mode=args.hierarchical_head_mode,
-        presence_pooling_mode=args.presence_pooling_mode,
-        presence_num_spatial_tokens=args.presence_num_spatial_tokens,
-        presence_branch_hidden_dim=args.presence_branch_hidden_dim,
-        hotspot_pooling_mode=args.hotspot_pooling_mode,
-        hotspot_num_spatial_tokens=args.hotspot_num_spatial_tokens,
-        hotspot_branch_hidden_dim=args.hotspot_branch_hidden_dim,
         backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
     wandb_run = init_wandb(args, target_columns, metadata_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
@@ -641,19 +510,15 @@ def train_presence_then_hotspot(
 ):
     if args.model_structure != "hierarchical":
         raise SystemExit("--hierarchical-training-mode presence_then_hotspot requires --model-structure hierarchical.")
-    if args.hierarchical_head_mode != "dual_pool" and model.shared_head is None:
+    if model.shared_head is None:
         raise SystemExit("--hierarchical-training-mode presence_then_hotspot requires --shared-head-hidden-dim > 0.")
 
     presence_epochs = args.presence_epochs if args.presence_epochs > 0 else args.epochs
     hotspot_epochs = args.hotspot_epochs if args.hotspot_epochs > 0 else args.epochs
-    stage_description = (
-        "Stage 1 trains the presence branch; stage 2 freezes it and trains the hotspot branch."
-        if args.hierarchical_head_mode == "dual_pool"
-        else "Stage 1 trains shared trunk + presence head; stage 2 freezes trunk and trains hotspot head."
-    )
     print(
         "Hierarchical training mode: presence_then_hotspot. "
-        f"{stage_description} presence_epochs={presence_epochs}; hotspot_epochs={hotspot_epochs}.",
+        f"Stage 1 trains shared trunk + presence head for {presence_epochs} epochs; "
+        f"stage 2 freezes trunk and trains hotspot head for {hotspot_epochs} epochs.",
         flush=True,
     )
 
@@ -720,24 +585,6 @@ def make_optimizer(model, args):
 def set_stage_trainable(model, args, stage: str) -> None:
     for param in model.parameters():
         param.requires_grad = False
-    if args.hierarchical_head_mode == "dual_pool":
-        if stage == "presence":
-            set_module_trainable(model.backbone, args.train_backbone)
-            set_module_trainable(model.presence_attention_pool, True)
-            set_module_trainable(model.presence_metadata_encoder, True)
-            set_module_trainable(model.presence_branch, True)
-            set_module_trainable(model.presence_head, True)
-        elif stage == "hotspot":
-            set_module_trainable(model.backbone, False)
-            set_module_trainable(model.hotspot_attention_pool, True)
-            set_module_trainable(model.hotspot_metadata_encoder, True)
-            set_module_trainable(model.hotspot_branch, True)
-            set_module_trainable(model.hotspot_head, True)
-        else:
-            raise ValueError(stage)
-        trainable_count = sum(param.numel() for param in model.parameters() if param.requires_grad)
-        print(f"Training stage '{stage}' trainable parameters: {trainable_count:,}", flush=True)
-        return
     if stage == "presence":
         set_module_trainable(model.backbone, args.train_backbone)
         set_module_trainable(model.metadata_encoder, True)
@@ -1138,13 +985,6 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         "shared_head_hidden_dim": args.shared_head_hidden_dim,
         "pooling_mode": args.pooling_mode,
         "num_spatial_tokens": args.num_spatial_tokens,
-        "hierarchical_head_mode": args.hierarchical_head_mode,
-        "presence_pooling_mode": args.presence_pooling_mode,
-        "presence_num_spatial_tokens": args.presence_num_spatial_tokens,
-        "presence_branch_hidden_dim": args.presence_branch_hidden_dim,
-        "hotspot_pooling_mode": args.hotspot_pooling_mode,
-        "hotspot_num_spatial_tokens": args.hotspot_num_spatial_tokens,
-        "hotspot_branch_hidden_dim": args.hotspot_branch_hidden_dim,
         "head_architecture": args.head_architecture,
         "dropout": args.dropout,
         "label_smoothing": args.label_smoothing,
@@ -1287,13 +1127,6 @@ def parse_args():
     parser.add_argument("--shared-head-hidden-dim", type=int, default=0)
     parser.add_argument("--pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="mean")
     parser.add_argument("--num-spatial-tokens", type=int, default=4, help="Number of spatial tokens to flatten when --pooling-mode spatial_tokens.")
-    parser.add_argument("--hierarchical-head-mode", choices=["shared", "dual_pool"], default="shared")
-    parser.add_argument("--presence-pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="spatial_tokens")
-    parser.add_argument("--presence-num-spatial-tokens", type=int, default=16)
-    parser.add_argument("--presence-branch-hidden-dim", type=int, default=384)
-    parser.add_argument("--hotspot-pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="attention")
-    parser.add_argument("--hotspot-num-spatial-tokens", type=int, default=4)
-    parser.add_argument("--hotspot-branch-hidden-dim", type=int, default=128)
     parser.add_argument("--skip-sst-summary", action="store_true")
     parser.add_argument("--event-id-column", default="REFERENCE")
     parser.add_argument("--year-column", default="YEAR")
