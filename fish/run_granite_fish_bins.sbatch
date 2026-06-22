@@ -32,6 +32,9 @@ NUM_WORKERS="${NUM_WORKERS:-4}"
 LR="${LR:-1e-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-1e-4}"
 HIDDEN_DIM="${HIDDEN_DIM:-256}"
+METADATA_HIDDEN_DIM="${METADATA_HIDDEN_DIM:-64}"
+METADATA_EMBEDDING_DIM="${METADATA_EMBEDDING_DIM:-64}"
+METADATA_FEATURES="${METADATA_FEATURES:-}"
 HEAD_ARCHITECTURE="${HEAD_ARCHITECTURE:-original}"
 DROPOUT="${DROPOUT:-0.2}"
 LABEL_SMOOTHING="${LABEL_SMOOTHING:-0.0}"
@@ -87,6 +90,9 @@ echo "Presence epochs: ${PRESENCE_EPOCHS}"
 echo "Hotspot epochs: ${HOTSPOT_EPOCHS}"
 echo "Hotspot quantile: ${HOTSPOT_QUANTILE}"
 echo "Head architecture: ${HEAD_ARCHITECTURE}"
+echo "Metadata hidden dim: ${METADATA_HIDDEN_DIM}"
+echo "Metadata embedding dim: ${METADATA_EMBEDDING_DIM}"
+echo "Metadata features: ${METADATA_FEATURES:-default}"
 echo "Pooling mode: ${POOLING_MODE}"
 echo "Number of spatial tokens: ${NUM_SPATIAL_TOKENS}"
 echo "Dropout: ${DROPOUT}"
@@ -122,6 +128,11 @@ SST_ARGS=(--sst-channel-index "${SST_CHANNEL_INDEX}")
 if [ "${REQUIRE_FINITE_SST}" = "1" ]; then
   SST_ARGS+=(--require-finite-sst)
 fi
+METADATA_ARGS=(--metadata-hidden-dim "${METADATA_HIDDEN_DIM}" --metadata-embedding-dim "${METADATA_EMBEDDING_DIM}")
+if [ -n "${METADATA_FEATURES}" ]; then
+  read -r -a METADATA_FEATURE_ARRAY <<< "${METADATA_FEATURES}"
+  METADATA_ARGS+=(--metadata-features "${METADATA_FEATURE_ARRAY[@]}")
+fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
   export WANDB_MODE
@@ -147,6 +158,7 @@ fi
   "${SAVE_ARGS[@]}" \
   "${CHECKPOINT_ARGS[@]}" \
   "${SST_ARGS[@]}" \
+  "${METADATA_ARGS[@]}" \
   "${WANDB_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \
