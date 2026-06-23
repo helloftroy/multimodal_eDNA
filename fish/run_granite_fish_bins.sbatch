@@ -35,6 +35,11 @@ HIDDEN_DIM="${HIDDEN_DIM:-256}"
 METADATA_HIDDEN_DIM="${METADATA_HIDDEN_DIM:-64}"
 METADATA_EMBEDDING_DIM="${METADATA_EMBEDDING_DIM:-64}"
 METADATA_FEATURES="${METADATA_FEATURES:-}"
+ECOLOGY_FUSION_MODE="${ECOLOGY_FUSION_MODE:-none}"
+ECOLOGY_FEATURE_PREFIX="${ECOLOGY_FEATURE_PREFIX:-ecology_pred_}"
+ECOLOGY_FEATURES="${ECOLOGY_FEATURES:-}"
+ECOLOGY_HIDDEN_DIM="${ECOLOGY_HIDDEN_DIM:-64}"
+ECOLOGY_EMBEDDING_DIM="${ECOLOGY_EMBEDDING_DIM:-64}"
 HEAD_ARCHITECTURE="${HEAD_ARCHITECTURE:-original}"
 DROPOUT="${DROPOUT:-0.2}"
 LABEL_SMOOTHING="${LABEL_SMOOTHING:-0.0}"
@@ -93,6 +98,11 @@ echo "Head architecture: ${HEAD_ARCHITECTURE}"
 echo "Metadata hidden dim: ${METADATA_HIDDEN_DIM}"
 echo "Metadata embedding dim: ${METADATA_EMBEDDING_DIM}"
 echo "Metadata features: ${METADATA_FEATURES:-default}"
+echo "Ecology fusion mode: ${ECOLOGY_FUSION_MODE}"
+echo "Ecology feature prefix: ${ECOLOGY_FEATURE_PREFIX}"
+echo "Ecology features: ${ECOLOGY_FEATURES:-auto}"
+echo "Ecology hidden dim: ${ECOLOGY_HIDDEN_DIM}"
+echo "Ecology embedding dim: ${ECOLOGY_EMBEDDING_DIM}"
 echo "Pooling mode: ${POOLING_MODE}"
 echo "Number of spatial tokens: ${NUM_SPATIAL_TOKENS}"
 echo "Dropout: ${DROPOUT}"
@@ -133,6 +143,16 @@ if [ -n "${METADATA_FEATURES}" ]; then
   read -r -a METADATA_FEATURE_ARRAY <<< "${METADATA_FEATURES}"
   METADATA_ARGS+=(--metadata-features "${METADATA_FEATURE_ARRAY[@]}")
 fi
+ECOLOGY_ARGS=(
+  --ecology-fusion-mode "${ECOLOGY_FUSION_MODE}"
+  --ecology-feature-prefix "${ECOLOGY_FEATURE_PREFIX}"
+  --ecology-hidden-dim "${ECOLOGY_HIDDEN_DIM}"
+  --ecology-embedding-dim "${ECOLOGY_EMBEDDING_DIM}"
+)
+if [ -n "${ECOLOGY_FEATURES}" ]; then
+  read -r -a ECOLOGY_FEATURE_ARRAY <<< "${ECOLOGY_FEATURES}"
+  ECOLOGY_ARGS+=(--ecology-features "${ECOLOGY_FEATURE_ARRAY[@]}")
+fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
   export WANDB_MODE
@@ -159,6 +179,7 @@ fi
   "${CHECKPOINT_ARGS[@]}" \
   "${SST_ARGS[@]}" \
   "${METADATA_ARGS[@]}" \
+  "${ECOLOGY_ARGS[@]}" \
   "${WANDB_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --model-structure "${MODEL_STRUCTURE}" \

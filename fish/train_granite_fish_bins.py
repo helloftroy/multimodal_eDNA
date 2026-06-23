@@ -149,15 +149,19 @@ class FishBinDataset(Dataset):
         target_columns: list[str],
         nan_fill_value: float,
         metadata_features: list[str] | None = None,
+        ecology_features: list[str] | None = None,
         metadata_only: bool = False,
     ) -> None:
         self.rows = rows
         self.target_columns = target_columns
         self.nan_fill_value = nan_fill_value
         self.metadata_features = metadata_features or []
+        self.ecology_features = ecology_features or []
         self.metadata_only = metadata_only
         self.metadata_mean: np.ndarray | None = None
         self.metadata_std: np.ndarray | None = None
+        self.ecology_mean: np.ndarray | None = None
+        self.ecology_std: np.ndarray | None = None
         self.hotspot_thresholds = np.ones(len(target_columns), dtype=np.float32)
         if self.metadata_only and not self.metadata_features:
             raise ValueError("--metadata-only requires metadata features.")
@@ -169,23 +173,38 @@ class FishBinDataset(Dataset):
         row = self.rows[idx]
         counts = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
         bins = counts_to_bins(counts, self.hotspot_thresholds)
+        ecology = self.ecology_vector(row) if self.ecology_features else None
         if self.metadata_only:
             metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            if ecology is not None:
+                return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(ecology), torch.from_numpy(bins), torch.from_numpy(counts)
             return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
         with np.load(Path(row["tile_path"]), allow_pickle=False) as z:
             data = z["data"].astype(np.float32)
         data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         if self.metadata_features:
             metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            if ecology is not None:
+                return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(ecology), torch.from_numpy(bins), torch.from_numpy(counts)
             return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
+        if ecology is not None:
+            metadata = np.empty((0,), dtype=np.float32)
+            return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(ecology), torch.from_numpy(bins), torch.from_numpy(counts)
         return torch.from_numpy(data), torch.from_numpy(bins), torch.from_numpy(counts)
 
     def set_metadata_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
         self.metadata_mean = mean.astype(np.float32)
         self.metadata_std = std.astype(np.float32)
 
+    def set_ecology_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
+        self.ecology_mean = mean.astype(np.float32)
+        self.ecology_std = std.astype(np.float32)
+
     def set_hotspot_thresholds(self, thresholds: np.ndarray) -> None:
         self.hotspot_thresholds = thresholds.astype(np.float32)
+
+    def ecology_vector(self, row: dict[str, str]) -> np.ndarray:
+        return metadata_vector(row, self.ecology_features, self.ecology_mean, self.ecology_std)
 
 
 class GraniteFishBinClassifier(nn.Module):
@@ -203,6 +222,9 @@ class GraniteFishBinClassifier(nn.Module):
         metadata_dim: int,
         metadata_hidden_dim: int,
         metadata_embedding_dim: int,
+        ecology_dim: int,
+        ecology_hidden_dim: int,
+        ecology_embedding_dim: int,
         metadata_only: bool,
         shared_head_hidden_dim: int,
         pooling_mode: str,
@@ -249,6 +271,18 @@ class GraniteFishBinClassifier(nn.Module):
         if metadata_only and self.metadata_encoder is None:
             raise ValueError("Metadata-only model requires metadata_dim > 0.")
 
+        self.ecology_encoder = None
+        if ecology_dim:
+            self.ecology_encoder = nn.Sequential(
+                nn.LayerNorm(ecology_dim),
+                nn.Linear(ecology_dim, ecology_hidden_dim),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(ecology_hidden_dim, ecology_embedding_dim),
+                nn.GELU(),
+            )
+            head_input_dim += ecology_embedding_dim
+
         self.shared_head = None
         head_dim = head_input_dim
         if shared_head_hidden_dim > 0:
@@ -271,7 +305,7 @@ class GraniteFishBinClassifier(nn.Module):
             self.presence_head = make_head(out_dim)
             self.hotspot_head = make_head(out_dim)
 
-    def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None):
+    def forward(self, pixel_values: torch.Tensor, metadata: torch.Tensor | None = None, ecology: torch.Tensor | None = None):
         if self.metadata_only:
             if metadata is None:
                 raise ValueError("Metadata-only model requires metadata.")
@@ -288,6 +322,10 @@ class GraniteFishBinClassifier(nn.Module):
                 if metadata is None:
                     raise ValueError("Metadata branch is enabled but no metadata tensor was provided.")
                 features = torch.cat([features, self.metadata_encoder(metadata)], dim=1)
+        if self.ecology_encoder is not None:
+            if ecology is None:
+                raise ValueError("Ecology branch is enabled but no ecology tensor was provided.")
+            features = torch.cat([features, self.ecology_encoder(ecology)], dim=1)
         if self.shared_head is not None:
             features = self.shared_head(features)
         if self.model_structure == "single":
@@ -308,13 +346,19 @@ def main() -> None:
     if args.prepare_only:
         print("Prepared training rows; exiting before model training because --prepare-only was set.")
         return
+    ecology_features = resolve_ecology_features(args, rows)
     metadata_features = resolve_metadata_features(args, rows)
+    if args.ecology_fusion_mode == "metadata" and ecology_features:
+        metadata_features = list(dict.fromkeys(metadata_features + ecology_features))
+        ecology_features = []
     if metadata_features:
         print(f"Metadata branch enabled with {len(metadata_features)} features: {', '.join(metadata_features)}", flush=True)
+    if ecology_features:
+        print(f"Ecology branch enabled with {len(ecology_features)} features: {', '.join(ecology_features)}", flush=True)
     if args.metadata_only:
         print("Metadata-only mode enabled: skipping Granite backbone and tile tensors.", flush=True)
 
-    dataset = FishBinDataset(rows, target_columns, args.nan_fill_value, metadata_features, args.metadata_only)
+    dataset = FishBinDataset(rows, target_columns, args.nan_fill_value, metadata_features, ecology_features, args.metadata_only)
     train_ds, val_ds, test_ds = split_dataset(dataset, args.val_fraction, args.test_fraction, args.seed)
     hotspot_thresholds = compute_hotspot_thresholds(rows, target_columns, train_ds.indices, args.hotspot_quantile)
     dataset.set_hotspot_thresholds(hotspot_thresholds)
@@ -325,6 +369,10 @@ def main() -> None:
         metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
         dataset.set_metadata_normalization(metadata_mean, metadata_std)
         print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
+    if ecology_features:
+        ecology_mean, ecology_std = compute_metadata_normalization(rows, train_ds.indices, ecology_features)
+        dataset.set_ecology_normalization(ecology_mean, ecology_std)
+        print_metadata_normalization(ecology_features, ecology_mean, ecology_std)
 
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
@@ -346,13 +394,16 @@ def main() -> None:
         metadata_dim=len(metadata_features),
         metadata_hidden_dim=args.metadata_hidden_dim,
         metadata_embedding_dim=args.metadata_embedding_dim,
+        ecology_dim=len(ecology_features),
+        ecology_hidden_dim=args.ecology_hidden_dim,
+        ecology_embedding_dim=args.ecology_embedding_dim,
         metadata_only=args.metadata_only,
         shared_head_hidden_dim=args.shared_head_hidden_dim,
         pooling_mode=args.pooling_mode,
         num_spatial_tokens=args.num_spatial_tokens,
         backbone_checkpoint=args.backbone_checkpoint,
     ).to(device)
-    wandb_run = init_wandb(args, target_columns, metadata_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
+    wandb_run = init_wandb(args, target_columns, metadata_features, ecology_features, len(train_ds), len(val_ds), len(test_ds) if test_ds else 0)
 
     if args.hierarchical_training_mode == "presence_then_hotspot":
         best_val, final_epoch = train_presence_then_hotspot(
@@ -364,6 +415,7 @@ def main() -> None:
             val_ds,
             target_columns,
             metadata_features,
+            ecology_features,
             dataset,
             device,
             args,
@@ -379,6 +431,7 @@ def main() -> None:
             val_ds,
             target_columns,
             metadata_features,
+            ecology_features,
             dataset,
             device,
             args,
@@ -386,7 +439,7 @@ def main() -> None:
         )
 
     if args.save_artifacts:
-        save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, final_epoch, best_val)
+        save_checkpoint(args.out_dir / "last_fish_bin_classifier.pt", model, args, target_columns, metadata_features, ecology_features, dataset, final_epoch, best_val)
     if wandb_run is not None:
         wandb_run.summary["best_val_loss"] = best_val
         wandb_run.finish()
@@ -471,6 +524,7 @@ def train_joint(
     val_ds,
     target_columns,
     metadata_features,
+    ecology_features,
     dataset,
     device,
     args,
@@ -496,7 +550,7 @@ def train_joint(
         if val_loss < best_val:
             best_val = val_loss
             if args.save_artifacts:
-                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, epoch, best_val)
+                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, ecology_features, dataset, epoch, best_val)
                 write_prediction_csv(args.out_dir / "validation_bin_predictions_best.csv", val_ds, rows, target_columns, val_outputs, val_bins, val_counts, args)
         if epoch == args.epochs:
             print_metrics_table(val_metrics, f"Final validation bin metrics at epoch {epoch:03d}")
@@ -515,6 +569,7 @@ def train_presence_then_hotspot(
     val_ds,
     target_columns,
     metadata_features,
+    ecology_features,
     dataset,
     device,
     args,
@@ -567,7 +622,7 @@ def train_presence_then_hotspot(
         if val_loss < best_val:
             best_val = val_loss
             if args.save_artifacts:
-                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, dataset, global_epoch, best_val)
+                save_checkpoint(args.out_dir / "best_fish_bin_classifier.pt", model, args, target_columns, metadata_features, ecology_features, dataset, global_epoch, best_val)
 
     if args.save_artifacts and final_val_outputs is not None:
         write_prediction_csv(args.out_dir / "validation_bin_predictions_last.csv", val_ds, rows, target_columns, final_val_outputs, final_val_bins, final_val_counts, args)
@@ -600,12 +655,14 @@ def set_stage_trainable(model, args, stage: str) -> None:
     if stage == "presence":
         set_module_trainable(model.backbone, args.train_backbone)
         set_module_trainable(model.metadata_encoder, True)
+        set_module_trainable(model.ecology_encoder, True)
         set_module_trainable(model.shared_head, True)
         set_module_trainable(model.presence_head, True)
         set_module_trainable(model.hotspot_head, False)
     elif stage == "hotspot":
         set_module_trainable(model.backbone, False)
         set_module_trainable(model.metadata_encoder, False)
+        set_module_trainable(model.ecology_encoder, False)
         set_module_trainable(model.shared_head, False)
         set_module_trainable(model.presence_head, False)
         set_module_trainable(model.hotspot_head, True)
@@ -627,12 +684,13 @@ def run_epoch(model, loader, optimizer, device, args, stage: str = "joint") -> f
     total = 0.0
     total_n = 0
     for batch in loader:
-        pixel_values, metadata, bins, _ = unpack_batch(batch)
+        pixel_values, metadata, ecology, bins, _ = unpack_batch(batch)
         pixel_values = pixel_values.to(device, non_blocking=True)
         metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        ecology = ecology.to(device, non_blocking=True) if ecology is not None else None
         bins = bins.to(device, non_blocking=True)
         optimizer.zero_grad(set_to_none=True)
-        outputs = model(pixel_values, metadata)
+        outputs = model(pixel_values, metadata, ecology)
         loss = bin_loss(outputs, bins, args, stage=stage)
         loss.backward()
         optimizer.step()
@@ -651,11 +709,12 @@ def evaluate(model, loader, device, args, stage: str = "joint"):
     bin_batches = []
     count_batches = []
     for batch in loader:
-        pixel_values, metadata, bins, counts = unpack_batch(batch)
+        pixel_values, metadata, ecology, bins, counts = unpack_batch(batch)
         pixel_values = pixel_values.to(device, non_blocking=True)
         metadata = metadata.to(device, non_blocking=True) if metadata is not None else None
+        ecology = ecology.to(device, non_blocking=True) if ecology is not None else None
         bins_device = bins.to(device, non_blocking=True)
-        outputs = model(pixel_values, metadata)
+        outputs = model(pixel_values, metadata, ecology)
         loss = bin_loss(outputs, bins_device, args, stage=stage)
         total += float(loss) * bins.shape[0]
         total_n += bins.shape[0]
@@ -819,11 +878,16 @@ def counts_to_bins(counts, thresholds):
 
 
 def unpack_batch(batch):
+    if len(batch) == 5:
+        pixel_values, metadata, ecology, bins, counts = batch
+        if metadata.numel() == 0:
+            metadata = None
+        return pixel_values, metadata, ecology, bins, counts
     if len(batch) == 4:
         pixel_values, metadata, bins, counts = batch
-        return pixel_values, metadata, bins, counts
+        return pixel_values, metadata, None, bins, counts
     pixel_values, bins, counts = batch
-    return pixel_values, None, bins, counts
+    return pixel_values, None, None, bins, counts
 
 
 def split_dataset(dataset, val_fraction, test_fraction, seed):
@@ -897,7 +961,7 @@ def write_prediction_csv(path, subset, rows, target_columns, outputs, bins, coun
     write_csv(path, out)
 
 
-def save_checkpoint(path, model, args, target_columns, metadata_features, dataset, epoch, val_loss):
+def save_checkpoint(path, model, args, target_columns, metadata_features, ecology_features, dataset, epoch, val_loss):
     torch.save(
         {
             "model_state_dict": model.state_dict(),
@@ -906,6 +970,9 @@ def save_checkpoint(path, model, args, target_columns, metadata_features, datase
             "metadata_features": metadata_features,
             "metadata_mean": dataset.metadata_mean,
             "metadata_std": dataset.metadata_std,
+            "ecology_features": ecology_features,
+            "ecology_mean": dataset.ecology_mean,
+            "ecology_std": dataset.ecology_std,
             "hotspot_thresholds": dataset.hotspot_thresholds,
             "epoch": epoch,
             "val_loss": val_loss,
@@ -969,7 +1036,7 @@ def print_final_metric_line(row):
     print("\t".join(parts), flush=True)
 
 
-def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
+def init_wandb(args, target_columns, metadata_features, ecology_features, train_n, val_n, test_n):
     if not args.wandb:
         return None
     try:
@@ -1006,6 +1073,11 @@ def init_wandb(args, target_columns, metadata_features, train_n, val_n, test_n):
         "metadata_embedding_dim": args.metadata_embedding_dim,
         "metadata_features": metadata_features,
         "metadata_feature_count": len(metadata_features),
+        "ecology_fusion_mode": args.ecology_fusion_mode,
+        "ecology_features": ecology_features,
+        "ecology_feature_count": len(ecology_features),
+        "ecology_hidden_dim": args.ecology_hidden_dim,
+        "ecology_embedding_dim": args.ecology_embedding_dim,
         "target_columns": target_columns,
         "train_rows": train_n,
         "val_rows": val_n,
@@ -1097,6 +1169,21 @@ def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
         writer.writerows(rows)
 
 
+def resolve_ecology_features(args, rows) -> list[str]:
+    if args.ecology_fusion_mode == "none":
+        return []
+    if args.ecology_features:
+        return args.ecology_features
+    prefix = args.ecology_feature_prefix
+    features = [col for col in rows[0] if col.startswith(prefix)]
+    if not features:
+        raise SystemExit(
+            f"--ecology-fusion-mode {args.ecology_fusion_mode} was requested, "
+            f"but no columns start with '{prefix}'."
+        )
+    return features
+
+
 def apply_feature_mode(args) -> None:
     if args.feature_mode == "metadata":
         args.metadata_only = True
@@ -1107,6 +1194,8 @@ def apply_feature_mode(args) -> None:
     else:
         args.include_metadata = False
         args.metadata_only = False
+    if args.ecology_fusion_mode == "metadata":
+        args.include_metadata = True
 
 
 def set_seed(seed: int) -> None:
@@ -1136,6 +1225,11 @@ def parse_args():
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--metadata-hidden-dim", type=int, default=64)
     parser.add_argument("--metadata-embedding-dim", type=int, default=64)
+    parser.add_argument("--ecology-fusion-mode", choices=["none", "metadata", "separate"], default="none", help="Use ecology_pred_* columns as no inputs, appended metadata inputs, or a separate encoded branch.")
+    parser.add_argument("--ecology-feature-prefix", default="ecology_pred_")
+    parser.add_argument("--ecology-features", nargs="+")
+    parser.add_argument("--ecology-hidden-dim", type=int, default=64)
+    parser.add_argument("--ecology-embedding-dim", type=int, default=64)
     parser.add_argument("--shared-head-hidden-dim", type=int, default=0)
     parser.add_argument("--pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="mean")
     parser.add_argument("--num-spatial-tokens", type=int, default=4, help="Number of spatial tokens to flatten when --pooling-mode spatial_tokens.")

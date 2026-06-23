@@ -505,7 +505,7 @@ def infer_manifest_target_columns(rows: list[dict[str, str]]) -> list[str]:
     }
     candidates = []
     for col in header:
-        if col in excluded or col.endswith("_present"):
+        if col in excluded or col.endswith("_present") or col.startswith("ecology_pred_"):
             continue
         if all(is_float(row.get(col, "")) for row in rows[: min(len(rows), 50)]):
             candidates.append(col)
