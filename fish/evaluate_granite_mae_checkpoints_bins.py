@@ -68,8 +68,16 @@ def run_one_checkpoint(args: argparse.Namespace, checkpoint: Path | None, label:
         args.model_structure,
         "--ordinal-loss",
         args.ordinal_loss,
+        "--hierarchical-training-mode",
+        args.hierarchical_training_mode,
+        "--presence-epochs",
+        str(args.presence_epochs),
+        "--hotspot-epochs",
+        str(args.hotspot_epochs),
         "--hotspot-quantile",
         str(args.hotspot_quantile),
+        "--hotspot-loss-weight",
+        str(args.hotspot_loss_weight),
         "--epochs",
         str(args.epochs),
         "--batch-size",
@@ -82,14 +90,26 @@ def run_one_checkpoint(args: argparse.Namespace, checkpoint: Path | None, label:
         str(args.weight_decay),
         "--hidden-dim",
         str(args.hidden_dim),
+        "--head-architecture",
+        args.head_architecture,
         "--dropout",
         str(args.dropout),
+        "--label-smoothing",
+        str(args.label_smoothing),
         "--val-fraction",
         str(args.val_fraction),
         "--test-fraction",
         str(args.test_fraction),
         "--nan-fill-value",
         str(args.nan_fill_value),
+        "--metadata-hidden-dim",
+        str(args.metadata_hidden_dim),
+        "--metadata-embedding-dim",
+        str(args.metadata_embedding_dim),
+        "--pooling-mode",
+        args.pooling_mode,
+        "--num-spatial-tokens",
+        str(args.num_spatial_tokens),
         "--seed",
         str(args.seed),
     ]
@@ -101,6 +121,8 @@ def run_one_checkpoint(args: argparse.Namespace, checkpoint: Path | None, label:
         cmd.append("--save-artifacts")
     if args.shared_head_hidden_dim > 0:
         cmd.extend(["--shared-head-hidden-dim", str(args.shared_head_hidden_dim)])
+    if args.metadata_features:
+        cmd.extend(["--metadata-features", *args.metadata_features])
     if checkpoint is not None:
         cmd.extend(["--backbone-checkpoint", str(checkpoint)])
     if args.wandb:
@@ -236,17 +258,28 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="all")
     parser.add_argument("--model-structure", choices=["single", "hierarchical"], default="single")
     parser.add_argument("--ordinal-loss", choices=["ce", "coral"], default="ce")
+    parser.add_argument("--hierarchical-training-mode", choices=["joint", "presence_then_hotspot"], default="joint")
+    parser.add_argument("--presence-epochs", type=int, default=0)
+    parser.add_argument("--hotspot-epochs", type=int, default=0)
     parser.add_argument("--hotspot-quantile", type=float, default=0.75)
+    parser.add_argument("--hotspot-loss-weight", type=float, default=1.0)
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--head-architecture", choices=["original", "small", "linear"], default="original")
     parser.add_argument("--dropout", type=float, default=0.2)
+    parser.add_argument("--label-smoothing", type=float, default=0.0)
     parser.add_argument("--val-fraction", type=float, default=0.2)
     parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
+    parser.add_argument("--metadata-features", nargs="+")
+    parser.add_argument("--metadata-hidden-dim", type=int, default=64)
+    parser.add_argument("--metadata-embedding-dim", type=int, default=64)
+    parser.add_argument("--pooling-mode", choices=["mean", "cls", "attention", "spatial_tokens"], default="mean")
+    parser.add_argument("--num-spatial-tokens", type=int, default=4)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--train-backbone", action="store_true")
     parser.add_argument("--shared-head-hidden-dim", type=int, default=0)

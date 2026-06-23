@@ -45,7 +45,7 @@ export WANDB_GROUP="${WANDB_GROUP:-basis256_trunk384_all_${DATASET}}"
 export WANDB_TAGS="${WANDB_TAGS:-basis256 trunk384 shared-pool feature-all candidate-model}"
 export OUT_DIR="${OUT_DIR:-model_runs/granite_${DATASET}_bins_basis256_trunk384_all}"
 
-export METADATA_FEATURES="fish_lat fish_lon tile_lat tile_lon match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos tile_dayofyear_sin tile_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4 tile_lat_sin_f1 tile_lat_cos_f1 tile_lat_sin_f2 tile_lat_cos_f2 tile_lat_sin_f4 tile_lat_cos_f4 tile_lon_sin_f1 tile_lon_cos_f1 tile_lon_sin_f2 tile_lon_cos_f2 tile_lon_sin_f4 tile_lon_cos_f4"
+export METADATA_FEATURES="match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4"
 
 echo "Running candidate Granite fish bin model:"
 echo "  dataset=${DATASET}"
