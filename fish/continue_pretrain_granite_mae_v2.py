@@ -193,8 +193,12 @@ class ProperMAEEncoder:
         self._pos_embed    = components["pos_embed"]    # nn.Parameter
         self._blocks       = components["blocks"]       # nn.ModuleList
         self._norm         = components["norm"]
-        self._cls_token    = components["cls_token"]
-        self._temporal_emb = components["temporal_embed"]
+        # Only keep cls_token / temporal_embed if they are actual tensors/Parameters,
+        # not boolean flags that the backbone may store under the same attribute name.
+        raw_cls = components["cls_token"]
+        raw_tem = components["temporal_embed"]
+        self._cls_token    = raw_cls if isinstance(raw_cls, (torch.Tensor, nn.Parameter)) else None
+        self._temporal_emb = raw_tem if isinstance(raw_tem, (torch.Tensor, nn.Parameter)) else None
         self.has_cls = self._cls_token is not None
 
     def _spatial_pos_embed(self, n_patches: int, device, dtype) -> torch.Tensor:
