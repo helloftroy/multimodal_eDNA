@@ -321,9 +321,10 @@ class MAEDecoder(nn.Module):
         D = self.decoder_dim
 
         vis = self.proj(visible_tokens)                                    # [B, N_vis, D]
-        full = self.mask_token.expand(B, n_total, D).clone()              # [B, N, D]
+        # Cast mask_token/pos_embed to match vis dtype (float32 params → bf16 under AMP)
+        full = self.mask_token.to(dtype=vis.dtype).expand(B, n_total, D).clone()
         full.scatter_(1, visible_idx.unsqueeze(-1).expand(-1, -1, D), vis)
-        full = full + self.pos_embed[:, :n_total, :]
+        full = full + self.pos_embed[:, :n_total, :].to(dtype=vis.dtype)
 
         for block in self.blocks:
             full = block(full)
