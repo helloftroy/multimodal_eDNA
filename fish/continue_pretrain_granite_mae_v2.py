@@ -119,6 +119,16 @@ def _getattr_path(obj, path: str):
         return None
 
 
+def _find_first(obj, *paths: str):
+    """Return the first non-None result from trying each dotted path in order.
+    Uses explicit `is None` checks so nn.Parameter tensors are safe to handle."""
+    for path in paths:
+        result = _getattr_path(obj, path)
+        if result is not None:
+            return result
+    return None
+
+
 def introspect_backbone(backbone: nn.Module) -> dict:
     """
     Find the internal ViT components needed for token-level MAE.
@@ -134,12 +144,18 @@ def introspect_backbone(backbone: nn.Module) -> dict:
 
     patch_embed = pos_embed = blocks = norm = cls_token = temporal_embed = None
     for obj in candidates:
-        patch_embed   = patch_embed   or _getattr_path(obj, "patch_embed") or _getattr_path(obj, "patch_embedding")
-        pos_embed     = pos_embed     or _getattr_path(obj, "pos_embed") or _getattr_path(obj, "position_embeddings")
-        blocks        = blocks        or _getattr_path(obj, "blocks") or _getattr_path(obj, "layers")
-        norm          = norm          or _getattr_path(obj, "norm") or _getattr_path(obj, "layernorm")
-        cls_token     = cls_token     or _getattr_path(obj, "cls_token")
-        temporal_embed = temporal_embed or _getattr_path(obj, "temporal_embed") or _getattr_path(obj, "temporal_encoding")
+        if patch_embed is None:
+            patch_embed = _find_first(obj, "patch_embed", "patch_embedding")
+        if pos_embed is None:
+            pos_embed = _find_first(obj, "pos_embed", "position_embeddings")
+        if blocks is None:
+            blocks = _find_first(obj, "blocks", "layers")
+        if norm is None:
+            norm = _find_first(obj, "norm", "layernorm")
+        if cls_token is None:
+            cls_token = _find_first(obj, "cls_token")
+        if temporal_embed is None:
+            temporal_embed = _find_first(obj, "temporal_embed", "temporal_encoding")
 
     missing = [k for k, v in [("patch_embed", patch_embed), ("pos_embed", pos_embed), ("blocks", blocks), ("norm", norm)] if v is None]
     if missing:
