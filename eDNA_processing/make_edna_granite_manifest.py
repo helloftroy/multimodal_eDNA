@@ -20,7 +20,9 @@ from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = REPO_DIR.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_LATENT_ROOTS = [
+    SCRIPT_DIR,
     PROJECT_DIR / "eDNA_data_sources" / "processed" / "latent_spaces",
     PROJECT_DIR / "eDNA" / "processed" / "latent_spaces",
     REPO_DIR / "eDNA" / "processed" / "latent_spaces",
