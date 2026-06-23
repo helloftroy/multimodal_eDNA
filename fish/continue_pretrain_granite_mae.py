@@ -170,6 +170,7 @@ def main() -> None:
         unfrozen_modules = unfreeze_last_n_blocks(backbone, args.unfreeze_last_n)
         print(f"Last-N block modules unfrozen: {len(unfrozen_modules):,}", flush=True)
 
+    print_module_report(backbone, lora_modules, unfrozen_modules)
     write_module_report(args.out_dir, backbone, lora_modules, unfrozen_modules)
 
     embed_dim = infer_token_dim(backbone, train_loader, device, amp_dtype, args.mask_ratio, args.mask_fill_value)
@@ -501,6 +502,20 @@ def write_module_report(out_dir: Path, backbone: nn.Module, lora_modules: list[s
     }
     with (out_dir / "module_report.json").open("w") as f:
         json.dump(report, f, indent=2)
+
+
+def print_module_report(backbone: nn.Module, lora_modules: list[str], unfrozen_modules: list[str]) -> None:
+    trainable_names = [name for name, param in backbone.named_parameters() if param.requires_grad]
+    print("Granite continued-pretraining module report:", flush=True)
+    print(f"  LoRA modules inserted ({len(lora_modules):,}):", flush=True)
+    for name in lora_modules:
+        print(f"    - {name}", flush=True)
+    print(f"  Last-N modules unfrozen ({len(unfrozen_modules):,}):", flush=True)
+    for name in unfrozen_modules:
+        print(f"    - {name}", flush=True)
+    print(f"  Trainable backbone parameters ({len(trainable_names):,}):", flush=True)
+    for name in trainable_names:
+        print(f"    - {name}", flush=True)
 
 
 def infer_token_dim(
