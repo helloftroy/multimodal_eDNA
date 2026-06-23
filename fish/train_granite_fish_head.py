@@ -233,8 +233,10 @@ def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     raw_state = extract_state_dict(checkpoint)
-    loadable_state, skipped_details = filter_encoder_state_dict(raw_state, backbone.state_dict())
+    model_state = backbone.state_dict()
+    loadable_state, skipped_details = filter_encoder_state_dict(raw_state, model_state)
     skipped = len(skipped_details)
+    missing_model_keys = sorted(key for key in model_state if key not in loadable_state)
     if not loadable_state:
         raise RuntimeError(
             "No checkpoint tensors matched the TerraTorch backbone. "
@@ -249,7 +251,9 @@ def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.
     )
     if skipped_details:
         skipped_lines = "\n".join(f"  - {key}: {reason}" for key, reason in skipped_details)
-        summary = f"{summary}\nSkipped checkpoint tensors:\n{skipped_lines}"
+        summary = f"{summary}\nSkipped raw checkpoint keys ({len(skipped_details):,}):\n{skipped_lines}"
+    missing_lines = "\n".join(f"  - {key}" for key in missing_model_keys) if missing_model_keys else "  <none>"
+    summary = f"{summary}\nMissing model keys after checkpoint matching ({len(missing_model_keys):,}):\n{missing_lines}"
     return backbone, summary
 
 
