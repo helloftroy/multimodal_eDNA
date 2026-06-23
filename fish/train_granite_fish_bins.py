@@ -403,20 +403,32 @@ def load_backbone_checkpoint(backbone: nn.Module, checkpoint_path: Path) -> str:
     if not isinstance(state, dict):
         raise RuntimeError(f"Checkpoint does not contain a backbone state dict: {checkpoint_path}")
     model_state = backbone.state_dict()
-    loadable = {
-        key: value
-        for key, value in state.items()
-        if key in model_state and isinstance(value, torch.Tensor) and tuple(value.shape) == tuple(model_state[key].shape)
-    }
+    loadable = {}
+    skipped_details = []
+    for key, value in state.items():
+        if not isinstance(value, torch.Tensor):
+            skipped_details.append((key, f"non-tensor value ({type(value).__name__})"))
+            continue
+        if key not in model_state:
+            skipped_details.append((key, "no matching backbone key"))
+            continue
+        if tuple(value.shape) != tuple(model_state[key].shape):
+            skipped_details.append((key, f"checkpoint {tuple(value.shape)} != model {tuple(model_state[key].shape)}"))
+            continue
+        loadable[key] = value
     if not loadable:
         raise RuntimeError(f"No checkpoint tensors matched the Granite backbone: {checkpoint_path}")
     incompatible = backbone.load_state_dict(loadable, strict=False)
-    skipped = len(state) - len(loadable)
-    return (
+    skipped = len(skipped_details)
+    summary = (
         f"Loaded continued-pretraining backbone checkpoint from {checkpoint_path}; "
         f"state={state_name}, loaded_tensors={len(loadable):,}, skipped_tensors={skipped:,}, "
         f"missing_keys={len(incompatible.missing_keys):,}, unexpected_keys={len(incompatible.unexpected_keys):,}"
     )
+    if skipped_details:
+        skipped_lines = "\n".join(f"  - {key}: {reason}" for key, reason in skipped_details)
+        summary = f"{summary}\nSkipped continued-pretraining checkpoint tensors:\n{skipped_lines}"
+    return summary
 
 
 def filter_rows_with_finite_sst(rows: list[dict[str, str]], sst_channel_index: int) -> list[dict[str, str]]:

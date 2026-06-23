@@ -233,7 +233,8 @@ def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
     raw_state = extract_state_dict(checkpoint)
-    loadable_state, skipped = filter_encoder_state_dict(raw_state, backbone.state_dict())
+    loadable_state, skipped_details = filter_encoder_state_dict(raw_state, backbone.state_dict())
+    skipped = len(skipped_details)
     if not loadable_state:
         raise RuntimeError(
             "No checkpoint tensors matched the TerraTorch backbone. "
@@ -246,6 +247,9 @@ def build_granite_backbone(model_name: str, local_files_only: bool) -> tuple[nn.
         f"skipped_tensors={skipped:,}, missing_keys={len(incompatible.missing_keys):,}, "
         f"unexpected_keys={len(incompatible.unexpected_keys):,}"
     )
+    if skipped_details:
+        skipped_lines = "\n".join(f"  - {key}: {reason}" for key, reason in skipped_details)
+        summary = f"{summary}\nSkipped checkpoint tensors:\n{skipped_lines}"
     return backbone, summary
 
 
@@ -291,7 +295,7 @@ def extract_state_dict(checkpoint) -> dict[str, torch.Tensor]:
 def filter_encoder_state_dict(
     raw_state: dict[str, torch.Tensor],
     model_state: dict[str, torch.Tensor],
-) -> tuple[dict[str, torch.Tensor], int]:
+) -> tuple[dict[str, torch.Tensor], list[tuple[str, str]]]:
     decoder_markers = (
         "decoder",
         "mask_token",
@@ -300,23 +304,29 @@ def filter_encoder_state_dict(
         "norm_pix_loss",
     )
     loadable = {}
-    skipped = 0
+    skipped = []
 
     for raw_key, value in raw_state.items():
         if not isinstance(value, torch.Tensor):
-            skipped += 1
+            skipped.append((raw_key, f"non-tensor value ({type(value).__name__})"))
             continue
         if any(marker in raw_key for marker in decoder_markers):
-            skipped += 1
+            skipped.append((raw_key, "decoder/head/mask tensor"))
             continue
 
         matched_key = None
+        shape_mismatch = []
         for candidate in checkpoint_key_variants(raw_key):
-            if candidate in model_state and model_state[candidate].shape == value.shape:
-                matched_key = candidate
-                break
+            if candidate in model_state:
+                if model_state[candidate].shape == value.shape:
+                    matched_key = candidate
+                    break
+                shape_mismatch.append(
+                    f"{candidate}: checkpoint {tuple(value.shape)} != model {tuple(model_state[candidate].shape)}"
+                )
         if matched_key is None:
-            skipped += 1
+            reason = "; ".join(shape_mismatch) if shape_mismatch else "no matching encoder key"
+            skipped.append((raw_key, reason))
             continue
         loadable[matched_key] = value
 
