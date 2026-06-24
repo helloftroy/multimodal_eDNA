@@ -29,7 +29,10 @@ from scipy.spatial import cKDTree
 REPO_DIR = Path(__file__).resolve().parents[1]
 FISH_DIR = Path(__file__).resolve().parent
 DEFAULT_GEOJSON = REPO_DIR / "Florida_Shoreline_1to12000_Scale_Polygon.geojson"
-DEFAULT_CRM = REPO_DIR / "crm_vol3_2023.nc"
+DEFAULT_CRM_FILES = [
+    REPO_DIR / "crm_vol3_2023.nc",
+    REPO_DIR / "crm_vol4_2023.nc",
+]
 DEFAULT_TABLES = [
     FISH_DIR / "gf_maxn_top10_granite_manifest.csv",
     FISH_DIR / "fwc_fim_top3_granite_manifest.csv",
@@ -62,11 +65,26 @@ def main() -> None:
     print(f"Shoreline segments: {len(starts):,}", flush=True)
     distances = compute_distances(points, starts, ends, lat0, lon0, args.candidate_segments)
 
-    crm = CrmSampler(args.crm_nc)
+    crm = MultiCrmSampler(args.crm_nc or [path for path in DEFAULT_CRM_FILES if path.exists()])
     depths = {point_key(lat, lon): crm.sample(lat, lon) for lat, lon in points}
 
     for path, rows in table_rows:
         update_table(path, rows, distances, depths, args.lat_column, args.lon_column, args.output_suffix)
+
+
+class MultiCrmSampler:
+    def __init__(self, paths: list[Path]):
+        if not paths:
+            raise SystemExit("No CRM NetCDF files found. Pass one or more --crm-nc paths.")
+        self.samplers = [CrmSampler(path) for path in paths]
+
+    def sample(self, lat: float, lon: float) -> tuple[float, float]:
+        for sampler in self.samplers:
+            if sampler.contains(lat, lon):
+                depth, elevation = sampler.sample(lat, lon)
+                if math.isfinite(depth):
+                    return depth, elevation
+        return float("nan"), float("nan")
 
 
 class CrmSampler:
@@ -82,6 +100,14 @@ class CrmSampler:
         print(f"Opened CRM: {path}", flush=True)
         print(f"  lat range: {self.lat.min():.4f} to {self.lat.max():.4f} ({len(self.lat):,})", flush=True)
         print(f"  lon range: {self.lon.min():.4f} to {self.lon.max():.4f} ({len(self.lon):,})", flush=True)
+
+    def contains(self, lat: float, lon: float) -> bool:
+        return bool(
+            math.isfinite(lat)
+            and math.isfinite(lon)
+            and self.lat.min() <= lat <= self.lat.max()
+            and self.lon.min() <= lon <= self.lon.max()
+        )
 
     def sample(self, lat: float, lon: float) -> tuple[float, float]:
         if not math.isfinite(lat) or not math.isfinite(lon):
@@ -278,7 +304,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lat-column", help="Optional explicit latitude column. Defaults to fish_lat, LAT_DD, lat, latitude.")
     parser.add_argument("--lon-column", help="Optional explicit longitude column. Defaults to fish_lon, LON_DD, lon, longitude.")
     parser.add_argument("--shoreline-geojson", type=Path, default=DEFAULT_GEOJSON)
-    parser.add_argument("--crm-nc", type=Path, default=DEFAULT_CRM)
+    parser.add_argument("--crm-nc", type=Path, action="append", help="CRM NetCDF file. Can be repeated. Defaults to existing crm_vol3_2023.nc and crm_vol4_2023.nc.")
     parser.add_argument("--candidate-segments", type=int, default=4096)
     parser.add_argument("--output-suffix", default="", help="Optional suffix before .csv. Default updates input tables in place.")
     return parser.parse_args()
