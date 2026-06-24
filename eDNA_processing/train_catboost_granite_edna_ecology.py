@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Train Stage 1 satellite-to-ecology regressors from Granite embeddings.
+"""Train Stage 1 satellite/metadata-to-ecology regressors.
 
 Inputs are eDNA Granite manifests from make_edna_granite_manifest.py. Features
-are frozen Granite pooled tile embeddings plus optional fish-compatible basis
-metadata. Targets are physiochemical values and eDNA PC axes, trained as one
-CatBoost regressor per target so sparse physiochemical columns are allowed.
+can be frozen Granite pooled tile embeddings, fish-compatible metadata, or both.
+Targets are physiochemical values and eDNA PC axes, trained as one CatBoost
+regressor per target so sparse physiochemical columns are allowed.
 """
 
 from __future__ import annotations
@@ -55,6 +55,28 @@ PHYS_TARGETS = [
     "phys_pheo",
 ]
 PC_TARGETS = [f"PC{i}" for i in range(1, 21)]
+BASIC_ECOLOGY_METADATA_FEATURES = [
+    "fish_lat",
+    "fish_lon",
+    "fish_dayofyear_sin",
+    "fish_dayofyear_cos",
+    "fish_lat_sin_f1",
+    "fish_lat_cos_f1",
+    "fish_lat_sin_f2",
+    "fish_lat_cos_f2",
+    "fish_lat_sin_f4",
+    "fish_lat_cos_f4",
+    "fish_lon_sin_f1",
+    "fish_lon_cos_f1",
+    "fish_lon_sin_f2",
+    "fish_lon_cos_f2",
+    "fish_lon_sin_f4",
+    "fish_lon_cos_f4",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
+]
 BASIS256_METADATA_FEATURES = [
     "match_day_gap",
     "match_distance_km",
@@ -72,6 +94,10 @@ BASIS256_METADATA_FEATURES = [
     "fish_lon_cos_f2",
     "fish_lon_sin_f4",
     "fish_lon_cos_f4",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
 ]
 FULL_BASIS_METADATA_FEATURES = [
     "fish_lat",
@@ -108,6 +134,10 @@ FULL_BASIS_METADATA_FEATURES = [
     "tile_lon_cos_f2",
     "tile_lon_sin_f4",
     "tile_lon_cos_f4",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
 ]
 
 
@@ -298,6 +328,8 @@ def resolve_metadata_features(args: argparse.Namespace) -> list[str]:
         return []
     if args.metadata_features:
         return args.metadata_features
+    if args.metadata_preset == "ecology":
+        return list(BASIC_ECOLOGY_METADATA_FEATURES)
     if args.metadata_preset == "basis256":
         return list(BASIS256_METADATA_FEATURES)
     if args.metadata_preset == "full_basis":
@@ -404,7 +436,7 @@ def summary_row(target: str, train_n: int, val_n: int, test_n: int, metrics: dic
 
 def print_summary(rows: list[dict[str, Any]]) -> None:
     columns = ["target", "train_rows", "val_rows", "test_rows", "val_r2", "val_rmse", "test_r2", "test_rmse"]
-    print("\n=== Stage 1 Granite Ecology Summary ===", flush=True)
+    print("\n=== Stage 1 Ecology Summary ===", flush=True)
     print(",".join(columns), flush=True)
     for row in rows:
         print(",".join(format_value(row.get(col)) for col in columns), flush=True)
@@ -498,7 +530,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--include-phys-targets", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--include-pc-targets", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="all")
-    parser.add_argument("--metadata-preset", choices=["basis256", "full_basis"], default="basis256")
+    parser.add_argument("--metadata-preset", choices=["ecology", "basis256", "full_basis"], default="basis256")
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--embeddings-npy", type=Path)
     parser.add_argument("--embedding-batch-size", type=int, default=16)
