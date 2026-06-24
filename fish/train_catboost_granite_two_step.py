@@ -43,6 +43,10 @@ CATBOOST_METADATA_FEATURES = [
     "fish_dayofyear_cos",
     "fish_lat",
     "fish_lon",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
     "gear",
 ]
 GRANITE_METADATA_FEATURES = [
@@ -56,6 +60,10 @@ GRANITE_METADATA_FEATURES = [
     "fish_month_cos",
     "tile_month_sin",
     "tile_month_cos",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
 ]
 CATEGORICAL_METADATA_FEATURES = {"gear"}
 

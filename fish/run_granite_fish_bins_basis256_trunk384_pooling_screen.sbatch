@@ -30,7 +30,7 @@ export WANDB="${WANDB:-1}"
 export WANDB_MODE="${WANDB_MODE:-offline}"
 export WANDB_GROUP="${WANDB_GROUP:-basis256_trunk384_pooling_screen_${DATASET}}"
 export WANDB_TAGS="${WANDB_TAGS:-basis256 trunk384 shared-trunk pooling-screen feature-all}"
-export METADATA_FEATURES="${METADATA_FEATURES:-match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4}"
+export METADATA_FEATURES="${METADATA_FEATURES:-match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4 distance_to_shore_km log10_distance_to_shore_km ocean_depth_m log10_ocean_depth_m}"
 
 echo "Dataset: ${DATASET}"
 echo "Base output dir: ${BASE_OUT_DIR}"

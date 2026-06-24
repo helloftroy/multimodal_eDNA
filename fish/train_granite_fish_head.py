@@ -46,6 +46,10 @@ DEFAULT_METADATA_FEATURES = [
     "fish_month_cos",
     "tile_month_sin",
     "tile_month_cos",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
 ]
 DEFAULT_TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
 DEFAULT_MANIFEST = Path(__file__).resolve().parent / "crcp_top3_fish_tile_manifest.csv"

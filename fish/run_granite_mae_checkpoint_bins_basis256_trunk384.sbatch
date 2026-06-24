@@ -44,7 +44,7 @@ export WANDB_GROUP="${WANDB_GROUP:-mae_checkpoint_basis256_trunk384_${DATASET}}"
 export WANDB_TAGS="${WANDB_TAGS:-mae-checkpoint-bins basis256 trunk384 shared-pool feature-all}"
 export OUT_DIR="${OUT_DIR:-model_runs/granite_mae_checkpoint_bins_basis256_trunk384_${DATASET}}"
 
-export METADATA_FEATURES="match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4"
+export METADATA_FEATURES="match_day_gap match_distance_km fish_dayofyear_sin fish_dayofyear_cos fish_lat_sin_f1 fish_lat_cos_f1 fish_lat_sin_f2 fish_lat_cos_f2 fish_lat_sin_f4 fish_lat_cos_f4 fish_lon_sin_f1 fish_lon_cos_f1 fish_lon_sin_f2 fish_lon_cos_f2 fish_lon_sin_f4 fish_lon_cos_f4 distance_to_shore_km log10_distance_to_shore_km ocean_depth_m log10_ocean_depth_m"
 
 case "${DATASET}" in
   gf|gf_maxn)
