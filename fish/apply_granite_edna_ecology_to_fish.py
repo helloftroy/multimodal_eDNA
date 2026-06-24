@@ -258,7 +258,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out-csv", type=Path, required=True)
     parser.add_argument("--target-columns", nargs="+")
     parser.add_argument("--min-r2", type=float, default=0.0)
-    parser.add_argument("--r2-metric", choices=["test", "val", "best"], default="test")
+    parser.add_argument("--r2-metric", choices=["test", "val", "best"], default="val")
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--embeddings-npy", type=Path)
