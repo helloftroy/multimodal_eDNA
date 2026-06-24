@@ -68,15 +68,23 @@ echo "Max days: ${MAX_DAYS}"
 echo "Max km: ${MAX_KM}"
 echo "Tile directory args: ${TILE_DIR_ARGS[*]}"
 
-"${PYTHON_BIN}" train_granite_fish_head.py \
+CMD=(
+  "${PYTHON_BIN}" train_granite_fish_head.py
   --fish-csv "${FISH_CSV}" \
   --dataset-type "${DATASET_TYPE}" \
-  "${TILE_DIR_ARGS[@]}" \
-  "${EXTRA_ARGS[@]}" \
   --max-days "${MAX_DAYS}" \
   --max-km "${MAX_KM}" \
   --matched-manifest-csv "${MANIFEST_CSV}" \
   --tile-progress-every "${TILE_PROGRESS_EVERY}" \
   --prepare-only
+)
+if [ "${#TILE_DIR_ARGS[@]}" -gt 0 ]; then
+  CMD+=("${TILE_DIR_ARGS[@]}")
+fi
+if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+  CMD+=("${EXTRA_ARGS[@]}")
+fi
+
+"${CMD[@]}"
 
 echo "Job finished: $(date)"
