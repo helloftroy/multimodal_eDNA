@@ -1170,6 +1170,11 @@ def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
         writer.writerows(rows)
 
 
+def read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", errors="replace") as f:
+        return list(csv.DictReader(f))
+
+
 def resolve_ecology_features(args, rows) -> list[str]:
     if args.ecology_fusion_mode == "none":
         return []
