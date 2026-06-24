@@ -22,7 +22,7 @@ try:
         transform_metadata,
     )
     from train_granite_fish_classifier import auprc, auroc
-    from train_granite_fish_head import infer_manifest_target_columns, read_manifest_rows
+    from train_granite_fish_head import MANIFEST_NON_TARGET_COLUMNS, infer_manifest_target_columns, read_manifest_rows
 except ModuleNotFoundError:
     from fish.train_catboost_granite_two_step import (
         CATBOOST_METADATA_FEATURES,
@@ -33,7 +33,7 @@ except ModuleNotFoundError:
         transform_metadata,
     )
     from fish.train_granite_fish_classifier import auprc, auroc
-    from fish.train_granite_fish_head import infer_manifest_target_columns, read_manifest_rows
+    from fish.train_granite_fish_head import MANIFEST_NON_TARGET_COLUMNS, infer_manifest_target_columns, read_manifest_rows
 
 
 ID_COLUMNS = {
@@ -136,7 +136,7 @@ def infer_targets(rows):
         targets = [col for col in sample if col.endswith("_log1p")]
         if targets:
             return targets
-        excluded = ID_COLUMNS | set(CATBOOST_METADATA_FEATURES)
+        excluded = ID_COLUMNS | set(CATBOOST_METADATA_FEATURES) | MANIFEST_NON_TARGET_COLUMNS
         numeric_cols = [col for col in sample if col not in excluded and not satellite_feature(col) and is_float(sample.get(col, ""))]
         return numeric_cols
 

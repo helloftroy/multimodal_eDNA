@@ -51,6 +51,27 @@ DEFAULT_METADATA_FEATURES = [
     "ocean_depth_m",
     "log10_ocean_depth_m",
 ]
+MANIFEST_NON_TARGET_COLUMNS = {
+    "tile_path",
+    "tile_date",
+    "tile_lat",
+    "tile_lon",
+    "fish_event_id",
+    "fish_time",
+    "fish_lat",
+    "fish_lon",
+    "match_day_gap",
+    "match_distance_km",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
+    "region",
+    "sub_region",
+    "gear",
+    "LAB",
+    "REFERENCE",
+}
 DEFAULT_TARGET_COLUMNS = ["masked_goby", "bluehead", "bicolor_damselfish"]
 DEFAULT_MANIFEST = Path(__file__).resolve().parent / "crcp_top3_fish_tile_manifest.csv"
 DEFAULT_TILES_DIRS = [
@@ -490,26 +511,9 @@ def infer_manifest_target_columns(rows: list[dict[str, str]]) -> list[str]:
     if all(col in header for col in DEFAULT_TARGET_COLUMNS):
         return DEFAULT_TARGET_COLUMNS
 
-    excluded = {
-        "tile_path",
-        "tile_date",
-        "tile_lat",
-        "tile_lon",
-        "fish_event_id",
-        "fish_time",
-        "fish_lat",
-        "fish_lon",
-        "match_day_gap",
-        "match_distance_km",
-        "region",
-        "sub_region",
-        "gear",
-        "LAB",
-        "REFERENCE",
-    }
     candidates = []
     for col in header:
-        if col in excluded or col.endswith("_present") or col.startswith("ecology_pred_"):
+        if col in MANIFEST_NON_TARGET_COLUMNS or col.endswith("_present") or col.startswith("ecology_pred_"):
             continue
         if all(is_float(row.get(col, "")) for row in rows[: min(len(rows), 50)]):
             candidates.append(col)
