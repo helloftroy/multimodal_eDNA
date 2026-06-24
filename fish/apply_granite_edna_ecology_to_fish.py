@@ -43,13 +43,17 @@ def main() -> None:
 
     config = read_json(args.stage1_run_dir / "config.json")
     feature_names = read_feature_names(args.stage1_run_dir / "feature_names.txt")
-    selected_targets = select_targets(args.stage1_run_dir / "summary.csv", args)
+    selection_rows = ecology_selection_rows(args.stage1_run_dir / "summary.csv", args)
+    selected_targets = [row["target"] for row in selection_rows if row["selected"] == "1"]
     if not selected_targets:
         raise SystemExit(f"No Stage 1 ecology targets passed --min-r2 {args.min_r2}.")
 
     print(f"Fish rows: {len(rows):,}", flush=True)
     print(f"Stage 1 run: {args.stage1_run_dir}", flush=True)
-    print(f"Selected ecology targets ({len(selected_targets)}): {', '.join(selected_targets)}", flush=True)
+    print(f"R2 selector: {args.r2_metric}_r2 > {args.min_r2}", flush=True)
+    print(f"Features included ({len(selected_targets)}): {', '.join(ecology_column(target) for target in selected_targets)}", flush=True)
+    dropped_targets = [row["target"] for row in selection_rows if row["selected"] != "1"]
+    print(f"Features dropped ({len(dropped_targets)}): {', '.join(ecology_column(target) for target in dropped_targets) if dropped_targets else 'none'}", flush=True)
 
     feature_matrix = build_stage1_feature_matrix(args, rows, config, feature_names)
     cb = import_catboost()
@@ -68,8 +72,10 @@ def main() -> None:
     args.out_csv.parent.mkdir(parents=True, exist_ok=True)
     write_csv(args.out_csv, rows)
     write_selected_targets(args.out_csv.with_suffix(".selected_ecology_targets.csv"), selected_targets, args.stage1_run_dir / "summary.csv")
+    write_csv(args.out_csv.with_suffix(".ecology_feature_selection.csv"), selection_rows)
     print(f"Wrote enriched fish manifest: {args.out_csv}", flush=True)
     print(f"Wrote selected target list: {args.out_csv.with_suffix('.selected_ecology_targets.csv')}", flush=True)
+    print(f"Wrote ecology feature selection report: {args.out_csv.with_suffix('.ecology_feature_selection.csv')}", flush=True)
 
 
 def build_stage1_feature_matrix(args: argparse.Namespace, rows: list[dict[str, str]], config: dict[str, Any], feature_names: list[str]) -> np.ndarray:
@@ -140,17 +146,25 @@ def load_tile_batch(rows: list[dict[str, str]], nan_fill_value: float) -> torch.
     return torch.from_numpy(np.stack(arrays, axis=0))
 
 
-def select_targets(summary_csv: Path, args: argparse.Namespace) -> list[str]:
+def ecology_selection_rows(summary_csv: Path, args: argparse.Namespace) -> list[dict[str, str]]:
     rows = read_csv(summary_csv)
-    selected = []
+    out = []
     for row in rows:
         target = row.get("target", "")
+        if not target:
+            continue
         if args.target_columns and target not in args.target_columns:
             continue
         score = target_r2(row, args.r2_metric)
-        if math.isfinite(score) and score >= args.min_r2:
-            selected.append(target)
-    return selected
+        selected = math.isfinite(score) and score > args.min_r2
+        out_row = dict(row)
+        out_row["ecology_feature"] = ecology_column(target)
+        out_row["r2_metric"] = args.r2_metric
+        out_row["selection_r2"] = f"{score:.8g}" if math.isfinite(score) else "nan"
+        out_row["min_r2"] = f"{args.min_r2:.8g}"
+        out_row["selected"] = "1" if selected else "0"
+        out.append(out_row)
+    return out
 
 
 def target_r2(row: dict[str, str], metric: str) -> float:

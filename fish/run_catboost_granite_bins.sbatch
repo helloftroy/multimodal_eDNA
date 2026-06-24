@@ -20,6 +20,11 @@ MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 FEATURE_MODE="${FEATURE_MODE:-all}"
 METADATA_PRESET="${METADATA_PRESET:-catboost}"
+METADATA_FEATURES="${METADATA_FEATURES:-}"
+INCLUDE_ECOLOGY_FEATURES="${INCLUDE_ECOLOGY_FEATURES:-0}"
+ECOLOGY_FEATURE_PREFIX="${ECOLOGY_FEATURE_PREFIX:-ecology_pred_}"
+ECOLOGY_FEATURES="${ECOLOGY_FEATURES:-}"
+ECOLOGY_SELECTION_CSV="${ECOLOGY_SELECTION_CSV:-}"
 EMBEDDING_BATCH_SIZE="${EMBEDDING_BATCH_SIZE:-16}"
 ITERATIONS="${ITERATIONS:-500}"
 LEARNING_RATE="${LEARNING_RATE:-0.05}"
@@ -62,6 +67,11 @@ echo "Manifest CSV: ${MANIFEST_CSV}"
 echo "Output dir: ${OUT_DIR}"
 echo "Feature mode: ${FEATURE_MODE}"
 echo "Metadata preset: ${METADATA_PRESET}"
+echo "Metadata features: ${METADATA_FEATURES:-default}"
+echo "Include ecology features: ${INCLUDE_ECOLOGY_FEATURES}"
+echo "Ecology feature prefix: ${ECOLOGY_FEATURE_PREFIX}"
+echo "Ecology features: ${ECOLOGY_FEATURES:-auto}"
+echo "Ecology selection CSV: ${ECOLOGY_SELECTION_CSV:-auto}"
 echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Iterations: ${ITERATIONS}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
@@ -92,6 +102,22 @@ SAVE_ARGS=()
 if [ "${SAVE_ARTIFACTS}" = "1" ]; then
   SAVE_ARGS=(--save-artifacts)
 fi
+METADATA_ARGS=()
+if [ -n "${METADATA_FEATURES}" ]; then
+  read -r -a METADATA_FEATURE_ARRAY <<< "${METADATA_FEATURES}"
+  METADATA_ARGS=(--metadata-features "${METADATA_FEATURE_ARRAY[@]}")
+fi
+ECOLOGY_ARGS=(--ecology-feature-prefix "${ECOLOGY_FEATURE_PREFIX}")
+if [ "${INCLUDE_ECOLOGY_FEATURES}" = "1" ]; then
+  ECOLOGY_ARGS+=(--include-ecology-features)
+fi
+if [ -n "${ECOLOGY_FEATURES}" ]; then
+  read -r -a ECOLOGY_FEATURE_ARRAY <<< "${ECOLOGY_FEATURES}"
+  ECOLOGY_ARGS+=(--ecology-features "${ECOLOGY_FEATURE_ARRAY[@]}")
+fi
+if [ -n "${ECOLOGY_SELECTION_CSV}" ]; then
+  ECOLOGY_ARGS+=(--ecology-selection-csv "${ECOLOGY_SELECTION_CSV}")
+fi
 
 "${PYTHON_BIN}" train_catboost_granite_bins.py \
   --manifest-csv "${MANIFEST_CSV}" \
@@ -101,6 +127,8 @@ fi
   "${PATH_ARGS[@]}" \
   "${EMBEDDING_ARGS[@]}" \
   "${SAVE_ARGS[@]}" \
+  "${METADATA_ARGS[@]}" \
+  "${ECOLOGY_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
   --metadata-preset "${METADATA_PRESET}" \
   --embedding-batch-size "${EMBEDDING_BATCH_SIZE}" \

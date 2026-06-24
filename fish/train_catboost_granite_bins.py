@@ -69,6 +69,10 @@ def main() -> None:
     print(f"Feature mode: {args.feature_mode}", flush=True)
 
     metadata_features = resolve_metadata_features(args, rows)
+    ecology_features = resolve_ecology_features(args, rows)
+    if ecology_features:
+        metadata_features = list(dict.fromkeys(metadata_features + ecology_features))
+    print_ecology_feature_selection(args, ecology_features)
     metadata_transform = fit_metadata_transform(rows, train_idx, metadata_features)
     if metadata_transform["numeric_features"]:
         print_metadata_normalization(
@@ -383,8 +387,61 @@ def resolve_tile_paths(rows, replacements):
 
 def apply_feature_mode(args):
     args.include_metadata = args.feature_mode in ("metadata", "all")
+    if args.include_ecology_features:
+        args.include_metadata = True
     if args.feature_mode == "metadata":
         args.require_tiles = False
+
+
+def resolve_ecology_features(args: argparse.Namespace, rows: list[dict[str, str]]) -> list[str]:
+    if not args.include_ecology_features:
+        return []
+    if args.ecology_features:
+        return args.ecology_features
+    prefix = args.ecology_feature_prefix
+    features = [col for col in rows[0] if col.startswith(prefix)]
+    if not features:
+        raise SystemExit(f"--include-ecology-features was requested, but no columns start with '{prefix}'.")
+    return features
+
+
+def print_ecology_feature_selection(args: argparse.Namespace, ecology_features: list[str]) -> None:
+    if not args.include_ecology_features:
+        return
+    selection_csv = args.ecology_selection_csv
+    if selection_csv is None:
+        selection_csv = args.manifest_csv.with_suffix(".ecology_feature_selection.csv")
+
+    print("\n=== Ecology Feature Selection ===", flush=True)
+    if selection_csv.exists():
+        rows = read_csv(selection_csv)
+        included = [row.get("ecology_feature", "") for row in rows if row.get("selected", "") == "1"]
+        dropped = [row.get("ecology_feature", "") for row in rows if row.get("selected", "") != "1"]
+        included = [feature for feature in included if feature]
+        dropped = [feature for feature in dropped if feature]
+        metric = rows[0].get("r2_metric", "") if rows else ""
+        min_r2 = rows[0].get("min_r2", "") if rows else ""
+        if metric or min_r2:
+            print(f"R2 selector: {metric}_r2 > {min_r2}", flush=True)
+        print(f"Selection report: {selection_csv}", flush=True)
+    else:
+        included = list(ecology_features)
+        dropped = []
+        print(f"Selection report: {selection_csv} not found; inferred included features from manifest columns.", flush=True)
+    print(f"Features included ({len(included)}): {', '.join(included) if included else 'none'}", flush=True)
+    print(f"Features dropped ({len(dropped)}): {', '.join(dropped) if dropped else 'none'}", flush=True)
+    missing = [feature for feature in included if feature not in ecology_features]
+    extra = [feature for feature in ecology_features if feature not in included]
+    if missing:
+        print(f"Selection report features missing from manifest/run inputs: {', '.join(missing)}", flush=True)
+    if extra:
+        print(f"Manifest ecology features not listed as selected in report: {', '.join(extra)}", flush=True)
+    print("", flush=True)
+
+
+def read_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", errors="replace") as f:
+        return list(csv.DictReader(f))
 
 
 def format_value(value):
@@ -416,6 +473,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--include-metadata", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-preset", choices=["catboost", "granite", "both"], default="catboost")
     parser.add_argument("--metadata-features", nargs="+")
+    parser.add_argument("--include-ecology-features", action="store_true", help="Append ecology_pred_* columns from an enriched fish manifest as numeric CatBoost features.")
+    parser.add_argument("--ecology-feature-prefix", default="ecology_pred_")
+    parser.add_argument("--ecology-features", nargs="+")
+    parser.add_argument("--ecology-selection-csv", type=Path, help="Optional Stage 1 feature-selection report written by apply_granite_edna_ecology_to_fish.py.")
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--embeddings-npy", type=Path)

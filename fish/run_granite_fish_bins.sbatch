@@ -38,6 +38,7 @@ METADATA_FEATURES="${METADATA_FEATURES:-}"
 ECOLOGY_FUSION_MODE="${ECOLOGY_FUSION_MODE:-none}"
 ECOLOGY_FEATURE_PREFIX="${ECOLOGY_FEATURE_PREFIX:-ecology_pred_}"
 ECOLOGY_FEATURES="${ECOLOGY_FEATURES:-}"
+ECOLOGY_SELECTION_CSV="${ECOLOGY_SELECTION_CSV:-}"
 ECOLOGY_HIDDEN_DIM="${ECOLOGY_HIDDEN_DIM:-64}"
 ECOLOGY_EMBEDDING_DIM="${ECOLOGY_EMBEDDING_DIM:-64}"
 HEAD_ARCHITECTURE="${HEAD_ARCHITECTURE:-original}"
@@ -101,6 +102,7 @@ echo "Metadata features: ${METADATA_FEATURES:-default}"
 echo "Ecology fusion mode: ${ECOLOGY_FUSION_MODE}"
 echo "Ecology feature prefix: ${ECOLOGY_FEATURE_PREFIX}"
 echo "Ecology features: ${ECOLOGY_FEATURES:-auto}"
+echo "Ecology selection CSV: ${ECOLOGY_SELECTION_CSV:-auto}"
 echo "Ecology hidden dim: ${ECOLOGY_HIDDEN_DIM}"
 echo "Ecology embedding dim: ${ECOLOGY_EMBEDDING_DIM}"
 echo "Pooling mode: ${POOLING_MODE}"
@@ -152,6 +154,9 @@ ECOLOGY_ARGS=(
 if [ -n "${ECOLOGY_FEATURES}" ]; then
   read -r -a ECOLOGY_FEATURE_ARRAY <<< "${ECOLOGY_FEATURES}"
   ECOLOGY_ARGS+=(--ecology-features "${ECOLOGY_FEATURE_ARRAY[@]}")
+fi
+if [ -n "${ECOLOGY_SELECTION_CSV}" ]; then
+  ECOLOGY_ARGS+=(--ecology-selection-csv "${ECOLOGY_SELECTION_CSV}")
 fi
 WANDB_ARGS=()
 if [ "${WANDB}" = "1" ]; then
