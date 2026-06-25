@@ -26,6 +26,7 @@ import random
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -69,6 +70,7 @@ MANIFEST_NON_TARGET_COLUMNS = {
     "region",
     "sub_region",
     "gear",
+    "source_dataset",
     "LAB",
     "REFERENCE",
 }
@@ -508,8 +510,6 @@ def read_manifest_rows(path: Path) -> list[dict[str, str]]:
 
 def infer_manifest_target_columns(rows: list[dict[str, str]]) -> list[str]:
     header = list(rows[0])
-    if all(col in header for col in DEFAULT_TARGET_COLUMNS):
-        return DEFAULT_TARGET_COLUMNS
 
     candidates = []
     for col in header:
@@ -615,10 +615,50 @@ def top_species_columns(rows: list[dict[str, str]], species_columns: list[str], 
     return [col for _, _, col in scores[:top_n]]
 
 
+def top_long_species_pairs(
+    path: Path,
+    species_column: str,
+    count_column: str,
+    event_columns: list[str],
+    top_n: int,
+) -> list[tuple[str, str]]:
+    by_species: dict[str, dict[str, Any]] = {}
+    with path.open(newline="", errors="replace") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            species = row.get(species_column, "").strip()
+            if not species:
+                continue
+            try:
+                count = parse_float(row.get(count_column, "0"))
+            except ValueError:
+                continue
+            event_id = "|".join(row.get(col, "") for col in event_columns)
+            stats = by_species.setdefault(species, {"events": set(), "total": 0.0})
+            if count > 0:
+                stats["events"].add(event_id)
+                stats["total"] += count
+    scored = [
+        (len(stats["events"]), float(stats["total"]), species)
+        for species, stats in by_species.items()
+        if stats["total"] > 0
+    ]
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    return [(species, sanitize_target_name(species)) for _, _, species in scored[:top_n]]
+
+
 def load_crcp_long_events(path: Path, args: argparse.Namespace) -> tuple[list[FishEvent], list[str]]:
     species_pairs = CRCP_DEFAULT_SPECIES
     if args.target_columns:
         species_pairs = [(name, sanitize_target_name(name)) for name in args.target_columns]
+    elif args.top_n_species and args.top_n_species != len(CRCP_DEFAULT_SPECIES):
+        species_pairs = top_long_species_pairs(
+            path,
+            species_column="SCIENTIFIC_NAME",
+            count_column="NUM",
+            event_columns=["time", "latitude", "longitude", "PRIMARY_SAMPLE_UNIT", "STATION_NR"],
+            top_n=args.top_n_species,
+        )
     species_to_target = dict(species_pairs)
     target_columns = [target for _, target in species_pairs]
     by_key: dict[tuple[str, str, str, str, str], FishEvent] = {}
@@ -666,6 +706,14 @@ def load_fwc_fim_events(path: Path, args: argparse.Namespace) -> tuple[list[Fish
     species_pairs = FWC_FIM_DEFAULT_SPECIES
     if args.target_columns:
         species_pairs = [(name, sanitize_target_name(name)) for name in args.target_columns]
+    elif args.top_n_species and args.top_n_species != len(FWC_FIM_DEFAULT_SPECIES):
+        species_pairs = top_long_species_pairs(
+            path,
+            species_column="Scientificname",
+            count_column="TotalNum",
+            event_columns=["Reference"],
+            top_n=args.top_n_species,
+        )
     species_to_target = dict(species_pairs)
     target_columns = [target for _, target in species_pairs]
     by_ref: dict[str, FishEvent] = {}

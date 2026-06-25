@@ -17,9 +17,20 @@ echo "Working directory: $(pwd)"
 DATASET="${1:-${DATASET:-gf}}"
 BASE_OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_${DATASET}_housekeeping_grid}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-PLAIN_MANIFEST="${PLAIN_MANIFEST:-gf_maxn_top10_granite_manifest.csv}"
-ECOLOGY_MANIFEST="${ECOLOGY_MANIFEST:-gf_maxn_top10_granite_manifest_ecology.csv}"
-ECOLOGY_SELECTION_CSV_DEFAULT="${ECOLOGY_SELECTION_CSV:-gf_maxn_top10_granite_manifest_ecology.ecology_feature_selection.csv}"
+case "${DATASET}" in
+  combined|all)
+    PLAIN_MANIFEST="${PLAIN_MANIFEST:-combined_top10_granite_manifest.csv}"
+    ECOLOGY_MANIFEST="${ECOLOGY_MANIFEST:-combined_top10_granite_manifest_ecology.csv}"
+    TARGET_COLUMNS_FILE_DEFAULT="${TARGET_COLUMNS_FILE:-combined_top10_granite_targets.txt}"
+    ECOLOGY_SELECTION_CSV_DEFAULT="${ECOLOGY_SELECTION_CSV:-combined_top10_granite_manifest_ecology.ecology_feature_selection.csv}"
+    ;;
+  *)
+    PLAIN_MANIFEST="${PLAIN_MANIFEST:-gf_maxn_top10_granite_manifest.csv}"
+    ECOLOGY_MANIFEST="${ECOLOGY_MANIFEST:-gf_maxn_top10_granite_manifest_ecology.csv}"
+    TARGET_COLUMNS_FILE_DEFAULT="${TARGET_COLUMNS_FILE:-}"
+    ECOLOGY_SELECTION_CSV_DEFAULT="${ECOLOGY_SELECTION_CSV:-gf_maxn_top10_granite_manifest_ecology.ecology_feature_selection.csv}"
+    ;;
+esac
 SEED="${SEED:-7}"
 EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache}"
 PLAIN_EMBEDDINGS_NPY="${PLAIN_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/plain_manifest_granite_pooled_embeddings.npy}"
@@ -55,6 +66,7 @@ prepare_embeddings() {
   ECOLOGY_FEATURES="" \
   ECOLOGY_SELECTION_CSV="" \
   OUT_DIR="${prep_out_dir}" \
+  TARGET_COLUMNS_FILE="${TARGET_COLUMNS_FILE_DEFAULT}" \
   SEED="${SEED}" \
   SAVE_ARTIFACTS="0" \
   SAVE_EMBEDDINGS_NPY="${embeddings_npy}" \
@@ -108,6 +120,7 @@ run_case() {
   ECOLOGY_FEATURES="" \
   ECOLOGY_SELECTION_CSV="${ecology_selection_csv}" \
   OUT_DIR="${out_dir}" \
+  TARGET_COLUMNS_FILE="${TARGET_COLUMNS_FILE_DEFAULT}" \
   SEED="${SEED}" \
   SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}" \
   EMBEDDINGS_NPY="${embeddings_npy}" \
@@ -132,7 +145,7 @@ run_case "09_satellite_plus_granite_metadata_plus_ecology" "all" "granite" "1" "
 run_case "10_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
 run_case "11_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
 
-"${PYTHON_BIN}" - "${RUN_INDEX}" "${BASE_OUT_DIR}/catboost_granite_housekeeping_summary.csv" <<'PY'
+"${PYTHON_BIN}" - "${RUN_INDEX}" "${BASE_OUT_DIR}/catboost_granite_housekeeping_summary.csv" "${BASE_OUT_DIR}/catboost_granite_housekeeping_target_summary.csv" <<'PY'
 import csv
 import math
 import sys
@@ -140,6 +153,7 @@ from pathlib import Path
 
 run_index = Path(sys.argv[1])
 out_csv = Path(sys.argv[2])
+target_out_csv = Path(sys.argv[3])
 metric_columns = [
     "val_presence_prevalence",
     "val_presence_auroc",
@@ -193,9 +207,12 @@ def read_summary_rows(log_path):
     return rows
 
 summary_rows = []
+target_summary_rows = []
 with run_index.open(newline="") as f:
     for run in csv.DictReader(f):
         target_rows = read_summary_rows(run["log_path"])
+        for target_row in target_rows:
+            target_summary_rows.append({**run, **target_row})
         out = dict(run)
         out["targets"] = str(len({row.get("target", "") for row in target_rows if row.get("target", "")}))
         for col in metric_columns:
@@ -218,11 +235,29 @@ with out_csv.open("w", newline="") as f:
     writer.writeheader()
     writer.writerows(summary_rows)
 
+target_fieldnames = [
+    "run_name",
+    "feature_mode",
+    "metadata_preset",
+    "include_ecology",
+    "manifest_csv",
+    "out_dir",
+    "target",
+    "available_n",
+    *metric_columns,
+    "log_path",
+]
+with target_out_csv.open("w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=target_fieldnames, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(target_summary_rows)
+
 print("")
 print("=== CatBoost Granite Housekeeping Grid Summary ===")
 with out_csv.open() as f:
     print(f.read().strip())
 print(f"Wrote summary: {out_csv}")
+print(f"Wrote target summary: {target_out_csv}")
 PY
 
 echo "Job finished: $(date)"

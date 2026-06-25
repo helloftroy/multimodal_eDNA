@@ -56,7 +56,7 @@ def main() -> None:
     if not rows:
         raise SystemExit("No usable manifest rows.")
 
-    target_columns = args.target_columns or infer_manifest_target_columns(rows)
+    target_columns = args.target_columns or read_target_columns_file(args.target_columns_file) or infer_manifest_target_columns(rows)
     train_idx, val_idx, test_idx = split_indices(len(rows), args.val_fraction, args.test_fraction, args.seed)
     thresholds = compute_hotspot_thresholds(rows, target_columns, train_idx, args.hotspot_quantile)
     if args.save_artifacts:
@@ -102,20 +102,32 @@ def main() -> None:
     for target_idx, target in enumerate(target_columns):
         print(f"\n=== CatBoost Granite bin classifier target: {target} ===", flush=True)
         y_bins = target_bins(rows, target, thresholds[target_idx])
+        available_idx = available_indices(rows, target)
+        target_train_idx = [idx for idx in train_idx if idx in available_idx]
+        target_val_idx = [idx for idx in val_idx if idx in available_idx]
+        target_test_idx = [idx for idx in test_idx if idx in available_idx]
+        if len(target_train_idx) == 0 or len(set(y_bins[target_train_idx])) < 2:
+            print(
+                f"Skipping target {target}: insufficient available training classes "
+                f"(available_train_n={len(target_train_idx)}).",
+                flush=True,
+            )
+            continue
         target_dir = args.out_dir / target
         if args.save_artifacts:
             target_dir.mkdir(parents=True, exist_ok=True)
-        model = train_target(cb, feature_matrix, feature_names, y_bins, train_idx, val_idx, args, target_dir)
+        model = train_target(cb, feature_matrix, feature_names, y_bins, target_train_idx, target_val_idx, args, target_dir)
         metrics = {
-            "train_bin_counts": bin_counts(y_bins[train_idx]),
-            "validation": evaluate_bins(model, cb, feature_matrix, feature_names, y_bins, val_idx),
+            "available_n": int(len(available_idx)),
+            "train_bin_counts": bin_counts(y_bins[target_train_idx]),
+            "validation": evaluate_bins(model, cb, feature_matrix, feature_names, y_bins, target_val_idx),
         }
-        if test_idx:
-            metrics["test"] = evaluate_bins(model, cb, feature_matrix, feature_names, y_bins, test_idx)
+        if target_test_idx:
+            metrics["test"] = evaluate_bins(model, cb, feature_matrix, feature_names, y_bins, target_test_idx)
         if args.save_artifacts:
             model.save_model(target_dir / f"{target}_bin_classifier.cbm")
             save_feature_importance(model, feature_names, target_dir / "feature_importance.csv")
-            write_predictions(target_dir / "predictions.csv", model, cb, rows, feature_matrix, feature_names, y_bins, train_idx, val_idx, test_idx, target)
+            write_predictions(target_dir / "predictions.csv", model, cb, rows, feature_matrix, feature_names, y_bins, target_train_idx, target_val_idx, target_test_idx, target)
         all_metrics[target] = metrics
         summary_rows.append(summary_row(target, metrics))
         print(json.dumps(metrics, indent=2), flush=True)
@@ -238,9 +250,33 @@ def make_pool(cb, x, y, indices, feature_names):
     return cb.Pool(x[indices], label=y[indices], feature_names=feature_names)
 
 
+def read_target_columns_file(path: Path | None) -> list[str]:
+    if path is None:
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
+def target_available(row: dict[str, str], target: str) -> bool:
+    value = row.get(target)
+    if value is None or str(value).strip() == "":
+        return False
+    try:
+        float(value)
+    except ValueError:
+        return False
+    return True
+
+
+def available_indices(rows: list[dict[str, str]], target: str) -> set[int]:
+    return {idx for idx, row in enumerate(rows) if target_available(row, target)}
+
+
 def target_bins(rows, target, threshold):
-    counts = np.array([float(row.get(target, "0") or 0.0) for row in rows], dtype=np.float32)
-    bins = np.zeros(len(rows), dtype=np.int32)
+    counts = np.array(
+        [float(row.get(target, "0") or 0.0) if target_available(row, target) else np.nan for row in rows],
+        dtype=np.float32,
+    )
+    bins = np.full(len(rows), -1, dtype=np.int32)
     bins[counts > 0] = 1
     bins[counts >= threshold] = 2
     bins[counts <= 0] = 0
@@ -250,7 +286,14 @@ def target_bins(rows, target, threshold):
 def compute_hotspot_thresholds(rows, target_columns, train_idx, quantile):
     thresholds = []
     for target in target_columns:
-        positives = np.array([float(rows[int(idx)].get(target, "0") or 0.0) for idx in train_idx], dtype=np.float32)
+        positives = np.array(
+            [
+                float(rows[int(idx)].get(target, "0") or 0.0)
+                for idx in train_idx
+                if target_available(rows[int(idx)], target)
+            ],
+            dtype=np.float32,
+        )
         positives = positives[positives > 0]
         thresholds.append(float(np.quantile(positives, quantile)) if len(positives) else 1.0)
     return np.array(thresholds, dtype=np.float32)
@@ -265,12 +308,14 @@ def write_split_bin_prevalence(path, rows, target_columns, train_idx, val_idx, t
     out = []
     for split, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
         for target_idx, target in enumerate(target_columns):
-            bins = target_bins(rows, target, thresholds[target_idx])[indices]
+            available = available_indices(rows, target)
+            target_indices = [idx for idx in indices if idx in available]
+            bins = target_bins(rows, target, thresholds[target_idx])[target_indices]
             out.append(
                 {
                     "split": split,
                     "target": target,
-                    "n": int(len(indices)),
+                    "n": int(len(target_indices)),
                     "zero_n": int((bins == 0).sum()),
                     "present_n": int((bins > 0).sum()),
                     "hotspot_n": int((bins == 2).sum()),
@@ -329,6 +374,7 @@ def summary_row(target, metrics):
     test = metrics.get("test", {})
     return {
         "target": target,
+        "available_n": metrics.get("available_n"),
         "train_zero_n": metrics.get("train_bin_counts", {}).get("zero"),
         "train_present_n": metrics.get("train_bin_counts", {}).get("present"),
         "train_hotspot_n": metrics.get("train_bin_counts", {}).get("hotspot"),
@@ -350,6 +396,7 @@ def summary_row(target, metrics):
 def print_summary(rows):
     columns = [
         "target",
+        "available_n",
         "val_presence_prevalence",
         "val_presence_auroc",
         "val_presence_auprc",
@@ -476,6 +523,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--manifest-csv", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target-columns", nargs="+")
+    parser.add_argument("--target-columns-file", type=Path, help="Newline-delimited target list, useful for combined manifests.")
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="all")
     parser.add_argument("--include-metadata", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-preset", choices=["none", "catboost", "granite", "both"], default="catboost")

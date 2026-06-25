@@ -37,6 +37,7 @@ except ModuleNotFoundError:
 
 
 CATBOOST_METADATA_FEATURES = [
+    "source_dataset",
     "fish_year",
     "fish_month",
     "fish_dayofyear_sin",
@@ -48,8 +49,11 @@ CATBOOST_METADATA_FEATURES = [
     "ocean_depth_m",
     "log10_ocean_depth_m",
     "gear",
+    "region",
+    "sub_region",
 ]
 GRANITE_METADATA_FEATURES = [
+    "source_dataset",
     "fish_lat",
     "fish_lon",
     "tile_lat",
@@ -64,8 +68,11 @@ GRANITE_METADATA_FEATURES = [
     "log10_distance_to_shore_km",
     "ocean_depth_m",
     "log10_ocean_depth_m",
+    "gear",
+    "region",
+    "sub_region",
 ]
-CATEGORICAL_METADATA_FEATURES = {"gear"}
+CATEGORICAL_METADATA_FEATURES = {"gear", "source_dataset", "region", "sub_region"}
 
 
 def main() -> None:

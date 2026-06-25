@@ -29,14 +29,14 @@ case "${DATASET}" in
   fwc|fwc_fim)
     DATASET_TYPE="fwc_fim"
     FISH_CSV="${FISH_CSV:-fwc_fim_2016_onward.csv}"
-    MANIFEST_CSV="${MANIFEST_CSV:-fwc_fim_top3_granite_manifest.csv}"
-    EXTRA_ARGS=()
+    MANIFEST_CSV="${MANIFEST_CSV:-fwc_fim_top10_granite_manifest.csv}"
+    EXTRA_ARGS=(--top-n-species "${TOP_N_SPECIES}")
     ;;
   crcp|crcp_long)
     DATASET_TYPE="crcp_long"
     FISH_CSV="${FISH_CSV:-CRCP_Reef_Fish_Surveys_Florida_0941_6202_3050.csv}"
-    MANIFEST_CSV="${MANIFEST_CSV:-crcp_top3_granite_manifest.csv}"
-    EXTRA_ARGS=()
+    MANIFEST_CSV="${MANIFEST_CSV:-crcp_top10_granite_manifest.csv}"
+    EXTRA_ARGS=(--top-n-species "${TOP_N_SPECIES}")
     ;;
   *)
     echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp." >&2

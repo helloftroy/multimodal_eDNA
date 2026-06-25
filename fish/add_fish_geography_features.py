@@ -3,8 +3,8 @@
 
 By default this updates the three Granite fish manifests in place:
   gf_maxn_top10_granite_manifest.csv
-  fwc_fim_top3_granite_manifest.csv
-  crcp_top3_granite_manifest.csv
+  fwc_fim_top10_granite_manifest.csv
+  crcp_top10_granite_manifest.csv
 
 Columns added:
   distance_to_shore_km
@@ -35,6 +35,8 @@ DEFAULT_CRM_FILES = [
 ]
 DEFAULT_TABLES = [
     FISH_DIR / "gf_maxn_top10_granite_manifest.csv",
+    FISH_DIR / "fwc_fim_top10_granite_manifest.csv",
+    FISH_DIR / "crcp_top10_granite_manifest.csv",
     FISH_DIR / "fwc_fim_top3_granite_manifest.csv",
     FISH_DIR / "crcp_top3_granite_manifest.csv",
 ]

@@ -21,6 +21,7 @@ LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 FEATURE_MODE="${FEATURE_MODE:-all}"
 METADATA_PRESET="${METADATA_PRESET:-catboost}"
 METADATA_FEATURES="${METADATA_FEATURES:-}"
+TARGET_COLUMNS_FILE="${TARGET_COLUMNS_FILE:-}"
 INCLUDE_ECOLOGY_FEATURES="${INCLUDE_ECOLOGY_FEATURES:-0}"
 ECOLOGY_FEATURE_PREFIX="${ECOLOGY_FEATURE_PREFIX:-ecology_pred_}"
 ECOLOGY_FEATURES="${ECOLOGY_FEATURES:-}"
@@ -57,8 +58,12 @@ case "${DATASET}" in
     MANIFEST_CSV="${MANIFEST_CSV:-crcp_top3_granite_manifest.csv}"
     OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_crcp_top3_bins_${FEATURE_MODE}}"
     ;;
+  combined|all)
+    MANIFEST_CSV="${MANIFEST_CSV:-combined_top10_granite_manifest.csv}"
+    OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_combined_top10_bins_${FEATURE_MODE}}"
+    ;;
   *)
-    echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp." >&2
+    echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp, combined." >&2
     exit 2
     ;;
 esac
@@ -71,6 +76,7 @@ echo "Output dir: ${OUT_DIR}"
 echo "Feature mode: ${FEATURE_MODE}"
 echo "Metadata preset: ${METADATA_PRESET}"
 echo "Metadata features: ${METADATA_FEATURES:-default}"
+echo "Target columns file: ${TARGET_COLUMNS_FILE:-auto}"
 echo "Include ecology features: ${INCLUDE_ECOLOGY_FEATURES}"
 echo "Ecology feature prefix: ${ECOLOGY_FEATURE_PREFIX}"
 echo "Ecology features: ${ECOLOGY_FEATURES:-auto}"
@@ -119,6 +125,10 @@ if [ -n "${METADATA_FEATURES}" ]; then
   read -r -a METADATA_FEATURE_ARRAY <<< "${METADATA_FEATURES}"
   METADATA_ARGS=(--metadata-features "${METADATA_FEATURE_ARRAY[@]}")
 fi
+TARGET_ARGS=()
+if [ -n "${TARGET_COLUMNS_FILE}" ]; then
+  TARGET_ARGS=(--target-columns-file "${TARGET_COLUMNS_FILE}")
+fi
 ECOLOGY_ARGS=(--ecology-feature-prefix "${ECOLOGY_FEATURE_PREFIX}")
 if [ "${INCLUDE_ECOLOGY_FEATURES}" = "1" ]; then
   ECOLOGY_ARGS+=(--include-ecology-features)
@@ -139,6 +149,7 @@ fi
   "${PATH_ARGS[@]}" \
   "${EMBEDDING_ARGS[@]}" \
   "${SAVE_ARGS[@]}" \
+  "${TARGET_ARGS[@]}" \
   "${METADATA_ARGS[@]}" \
   "${ECOLOGY_ARGS[@]}" \
   --feature-mode "${FEATURE_MODE}" \
