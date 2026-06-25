@@ -21,6 +21,7 @@ OUT_DIR="${OUT_DIR:-model_runs/edna_nmf_bridge_${DATASET}}"
 RESULTS_CSV="${RESULTS_CSV:-${OUT_DIR}/edna_nmf_bridge_results.csv}"
 NMF_DIR="${NMF_DIR:-../eDNA_data_sources/processed/hellinger_nmf_exports}"
 EDNA_EMBEDDINGS_NPY="${EDNA_EMBEDDINGS_NPY:-}"
+EDNA_EMBEDDING_MANIFEST_CSV="${EDNA_EMBEDDING_MANIFEST_CSV:-}"
 FISH_EMBEDDINGS_NPY="${FISH_EMBEDDINGS_NPY:-}"
 FISH_BUNDLE="${FISH_BUNDLE:-}"
 FISH_TARGET_COLUMNS="${FISH_TARGET_COLUMNS:-}"
@@ -70,6 +71,7 @@ echo "Fish CSV: ${FISH_CSV}"
 echo "Fish bundle: ${FISH_BUNDLE:-none}"
 echo "Fish embeddings npy: ${FISH_EMBEDDINGS_NPY:-none}"
 echo "eDNA embeddings npy pattern: ${EDNA_EMBEDDINGS_NPY:-none}"
+echo "eDNA embedding manifest pattern: ${EDNA_EMBEDDING_MANIFEST_CSV:-none}"
 echo "NMF dir: ${NMF_DIR}"
 echo "Output dir: ${OUT_DIR}"
 echo "Results CSV: ${RESULTS_CSV}"
@@ -102,6 +104,9 @@ fi
 EDNA_EMBEDDING_ARGS=()
 if [ -n "${EDNA_EMBEDDINGS_NPY}" ]; then
   EDNA_EMBEDDING_ARGS=(--edna-embeddings-npy "${EDNA_EMBEDDINGS_NPY}")
+  if [ -n "${EDNA_EMBEDDING_MANIFEST_CSV}" ]; then
+    EDNA_EMBEDDING_ARGS+=(--edna-embedding-manifest-csv "${EDNA_EMBEDDING_MANIFEST_CSV}")
+  fi
 fi
 
 TARGET_ARGS=()

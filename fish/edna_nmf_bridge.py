@@ -100,7 +100,7 @@ def main() -> None:
         nmf_scores = load_nmf_scores(gene_type, k, args.nmf_dir)
         edna_metadata = load_edna_metadata(gene_type, args.nmf_dir)
         edna_df = join_edna_scores_metadata(nmf_scores, edna_metadata)
-        edna_embeddings = load_edna_embeddings(args, gene_type, k, len(edna_df))
+        edna_df, edna_embeddings = load_edna_embeddings(args, gene_type, k, edna_df)
         bridge_features = build_feature_frame(edna_df, edna_embeddings, bridge_feature_set, label="eDNA")
         fish_bridge_features = build_feature_frame(fish_df, fish_embeddings, bridge_feature_set, label="fish")
         targets = make_bridge_targets(edna_df, k, target_representation)
@@ -196,13 +196,36 @@ def join_edna_scores_metadata(scores: pd.DataFrame, metadata: pd.DataFrame) -> p
     return merged
 
 
-def load_edna_embeddings(args: argparse.Namespace, gene_type: str, k: int, n_rows: int) -> np.ndarray | None:
+def load_edna_embeddings(args: argparse.Namespace, gene_type: str, k: int, edna_df: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray | None]:
     if args.edna_embeddings_npy:
         path = Path(str(args.edna_embeddings_npy).format(gene_type=gene_type.lower(), K=k, k=k))
         embeddings = np.load(path)
-        validate_embedding_rows(path, embeddings, n_rows)
-        return embeddings.astype(np.float32)
-    return None
+        if args.edna_embedding_manifest_csv:
+            manifest_path = Path(str(args.edna_embedding_manifest_csv).format(gene_type=gene_type.lower(), K=k, k=k))
+            manifest = pd.read_csv(manifest_path)
+            if len(manifest) != embeddings.shape[0]:
+                raise SystemExit(
+                    f"eDNA embedding manifest rows {len(manifest)} do not match embedding rows {embeddings.shape[0]}: "
+                    f"{manifest_path} / {path}"
+                )
+            if "group_id" not in manifest.columns:
+                raise SystemExit(f"eDNA embedding manifest must contain group_id for alignment: {manifest_path}")
+            keep = pd.DataFrame({"group_id": manifest["group_id"].astype(str), "_embedding_row": np.arange(len(manifest))})
+            aligned = edna_df.copy()
+            aligned["group_id"] = aligned["group_id"].astype(str)
+            aligned = aligned.merge(keep, on="group_id", how="inner")
+            if aligned.empty:
+                raise SystemExit(f"No eDNA NMF rows matched embedding manifest by group_id: {manifest_path}")
+            row_idx = aligned.pop("_embedding_row").to_numpy(dtype=int)
+            print(
+                f"Aligned eDNA embeddings by group_id: kept {len(aligned):,}/{len(edna_df):,} NMF rows "
+                f"from {manifest_path}",
+                flush=True,
+            )
+            return aligned.reset_index(drop=True), embeddings[row_idx].astype(np.float32)
+        validate_embedding_rows(path, embeddings, len(edna_df))
+        return edna_df, embeddings.astype(np.float32)
+    return edna_df, None
 
 
 def load_fish_rows(args: argparse.Namespace) -> tuple[pd.DataFrame, np.ndarray | None]:
@@ -771,6 +794,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-fish-targets", type=int, default=10)
     parser.add_argument("--min-fish-rows", type=int, default=50)
     parser.add_argument("--edna-embeddings-npy", type=str, help="Optional .npy path. May use {gene_type} and {K} placeholders.")
+    parser.add_argument("--edna-embedding-manifest-csv", type=str, help="Optional eDNA Granite manifest aligned to --edna-embeddings-npy; joined to NMF rows by group_id.")
     parser.add_argument("--nmf-dir", type=Path, default=NMF_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--results-csv", type=Path, default=DEFAULT_OUT_DIR / "edna_nmf_bridge_results.csv")
