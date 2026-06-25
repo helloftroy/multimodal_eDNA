@@ -372,6 +372,8 @@ def resolve_metadata_features(args: argparse.Namespace, rows: list[dict[str, str
 
 
 def metadata_preset_features(preset: str) -> list[str]:
+    if preset == "none":
+        return []
     if preset == "catboost":
         return list(CATBOOST_METADATA_FEATURES)
     if preset == "granite":

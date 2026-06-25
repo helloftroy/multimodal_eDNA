@@ -471,7 +471,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target-columns", nargs="+")
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="all")
     parser.add_argument("--include-metadata", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--metadata-preset", choices=["catboost", "granite", "both"], default="catboost")
+    parser.add_argument("--metadata-preset", choices=["none", "catboost", "granite", "both"], default="catboost")
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--include-ecology-features", action="store_true", help="Append ecology_pred_* columns from an enriched fish manifest as numeric CatBoost features.")
     parser.add_argument("--ecology-feature-prefix", default="ecology_pred_")

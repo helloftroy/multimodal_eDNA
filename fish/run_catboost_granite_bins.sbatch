@@ -33,6 +33,7 @@ EARLY_STOPPING_ROUNDS="${EARLY_STOPPING_ROUNDS:-50}"
 VERBOSE_EVERY="${VERBOSE_EVERY:-50}"
 VAL_FRACTION="${VAL_FRACTION:-0.2}"
 TEST_FRACTION="${TEST_FRACTION:-0.2}"
+SEED="${SEED:-7}"
 HOTSPOT_QUANTILE="${HOTSPOT_QUANTILE:-0.75}"
 NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
 REPLACE_PATH_PREFIX="${REPLACE_PATH_PREFIX:-}"
@@ -74,6 +75,7 @@ echo "Ecology features: ${ECOLOGY_FEATURES:-auto}"
 echo "Ecology selection CSV: ${ECOLOGY_SELECTION_CSV:-auto}"
 echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Iterations: ${ITERATIONS}"
+echo "Seed: ${SEED}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
@@ -139,6 +141,7 @@ fi
   --verbose-every "${VERBOSE_EVERY}" \
   --val-fraction "${VAL_FRACTION}" \
   --test-fraction "${TEST_FRACTION}" \
+  --seed "${SEED}" \
   --hotspot-quantile "${HOTSPOT_QUANTILE}" \
   --nan-fill-value "${NAN_FILL_VALUE}"
 

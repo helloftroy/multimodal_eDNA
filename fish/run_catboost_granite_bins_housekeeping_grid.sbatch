@@ -1,0 +1,173 @@
+#!/bin/bash
+#SBATCH --job-name=cb_granite_grid
+#SBATCH --partition=gpu-a100
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=48:00:00
+#SBATCH --output=catboost_granite_bins_housekeeping_grid_%j.out
+#SBATCH --error=catboost_granite_bins_housekeeping_grid_%j.err
+
+set -euo pipefail
+
+echo "Job started: $(date)"
+echo "Host: $(hostname)"
+echo "Working directory: $(pwd)"
+
+DATASET="${1:-${DATASET:-gf}}"
+BASE_OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_${DATASET}_housekeeping_grid}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+PLAIN_MANIFEST="${PLAIN_MANIFEST:-gf_maxn_top10_granite_manifest.csv}"
+ECOLOGY_MANIFEST="${ECOLOGY_MANIFEST:-gf_maxn_top10_granite_manifest_ecology.csv}"
+ECOLOGY_SELECTION_CSV_DEFAULT="${ECOLOGY_SELECTION_CSV:-gf_maxn_top10_granite_manifest_ecology.ecology_feature_selection.csv}"
+SEED="${SEED:-7}"
+
+mkdir -p "${BASE_OUT_DIR}/logs"
+RUN_INDEX="${BASE_OUT_DIR}/run_index.csv"
+echo "run_name,feature_mode,metadata_preset,include_ecology,manifest_csv,out_dir,log_path" > "${RUN_INDEX}"
+
+run_case() {
+  local run_name="$1"
+  local feature_mode="$2"
+  local metadata_preset="$3"
+  local include_ecology="$4"
+  local manifest_csv="$5"
+
+  local out_dir="${BASE_OUT_DIR}/${run_name}"
+  local log_path="${BASE_OUT_DIR}/logs/${run_name}.log"
+  local ecology_selection_csv=""
+  if [ "${include_ecology}" = "1" ]; then
+    ecology_selection_csv="${ECOLOGY_SELECTION_CSV_DEFAULT}"
+  fi
+
+  echo ""
+  echo "######## CATBOOST_GRANITE_GRID_BEGIN ${run_name} ########"
+  echo "feature_mode=${feature_mode}"
+  echo "metadata_preset=${metadata_preset}"
+  echo "include_ecology=${include_ecology}"
+  echo "manifest_csv=${manifest_csv}"
+  echo "out_dir=${out_dir}"
+  echo "log_path=${log_path}"
+
+  FEATURE_MODE="${feature_mode}" \
+  METADATA_PRESET="${metadata_preset}" \
+  METADATA_FEATURES="" \
+  MANIFEST_CSV="${manifest_csv}" \
+  INCLUDE_ECOLOGY_FEATURES="${include_ecology}" \
+  ECOLOGY_FEATURES="" \
+  ECOLOGY_SELECTION_CSV="${ecology_selection_csv}" \
+  OUT_DIR="${out_dir}" \
+  SEED="${SEED}" \
+  SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}" \
+  bash run_catboost_granite_bins.sbatch "${DATASET}" 2>&1 | tee "${log_path}"
+
+  echo "${run_name},${feature_mode},${metadata_preset},${include_ecology},${manifest_csv},${out_dir},${log_path}" >> "${RUN_INDEX}"
+  echo "######## CATBOOST_GRANITE_GRID_END ${run_name} ########"
+}
+
+run_case "01_satellite_only_no_ecology" "satellite" "none" "0" "${PLAIN_MANIFEST}"
+run_case "02_satellite_plus_ecology_no_metadata" "satellite" "none" "1" "${ECOLOGY_MANIFEST}"
+run_case "03_metadata_only_granite_no_ecology" "metadata" "granite" "0" "${PLAIN_MANIFEST}"
+run_case "04_metadata_only_catboost_no_ecology" "metadata" "catboost" "0" "${PLAIN_MANIFEST}"
+run_case "05_metadata_only_granite_plus_ecology" "metadata" "granite" "1" "${ECOLOGY_MANIFEST}"
+run_case "06_metadata_only_catboost_plus_ecology" "metadata" "catboost" "1" "${ECOLOGY_MANIFEST}"
+run_case "07_satellite_plus_granite_metadata_no_ecology" "all" "granite" "0" "${PLAIN_MANIFEST}"
+run_case "08_satellite_plus_catboost_metadata_no_ecology" "all" "catboost" "0" "${PLAIN_MANIFEST}"
+run_case "09_satellite_plus_granite_metadata_plus_ecology" "all" "granite" "1" "${ECOLOGY_MANIFEST}"
+run_case "10_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
+run_case "11_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
+
+"${PYTHON_BIN}" - "${RUN_INDEX}" "${BASE_OUT_DIR}/catboost_granite_housekeeping_summary.csv" <<'PY'
+import csv
+import math
+import sys
+from pathlib import Path
+
+run_index = Path(sys.argv[1])
+out_csv = Path(sys.argv[2])
+metric_columns = [
+    "val_presence_prevalence",
+    "val_presence_auroc",
+    "val_presence_auprc",
+    "val_hotspot_prevalence_present_only",
+    "val_hotspot_auprc_present_only",
+    "val_bin_accuracy",
+    "test_presence_prevalence",
+    "test_presence_auroc",
+    "test_presence_auprc",
+    "test_hotspot_prevalence_present_only",
+    "test_hotspot_auprc_present_only",
+    "test_bin_accuracy",
+]
+
+def parse_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return math.nan
+    return number if math.isfinite(number) else math.nan
+
+def mean(values):
+    finite = [value for value in values if math.isfinite(value)]
+    return sum(finite) / len(finite) if finite else math.nan
+
+def format_float(value):
+    return "nan" if not math.isfinite(value) else f"{value:.4f}"
+
+def read_summary_rows(log_path):
+    lines = Path(log_path).read_text(errors="replace").splitlines()
+    rows = []
+    for idx, line in enumerate(lines):
+        if line.strip() != "=== CatBoost Granite Bin Summary ===":
+            continue
+        if idx + 1 >= len(lines):
+            continue
+        header = next(csv.reader([lines[idx + 1]]))
+        for row_line in lines[idx + 2:]:
+            if not row_line.strip() or row_line.startswith("Job finished:"):
+                break
+            if row_line.startswith("{") or row_line.startswith("==="):
+                break
+            try:
+                values = next(csv.reader([row_line]))
+            except csv.Error:
+                continue
+            if len(values) != len(header):
+                continue
+            rows.append(dict(zip(header, values)))
+    return rows
+
+summary_rows = []
+with run_index.open(newline="") as f:
+    for run in csv.DictReader(f):
+        target_rows = read_summary_rows(run["log_path"])
+        out = dict(run)
+        out["targets"] = str(len({row.get("target", "") for row in target_rows if row.get("target", "")}))
+        for col in metric_columns:
+            out[f"mean_{col}"] = format_float(mean(parse_float(row.get(col)) for row in target_rows))
+        summary_rows.append(out)
+
+fieldnames = [
+    "run_name",
+    "feature_mode",
+    "metadata_preset",
+    "include_ecology",
+    "manifest_csv",
+    "out_dir",
+    "targets",
+    *[f"mean_{col}" for col in metric_columns],
+    "log_path",
+]
+with out_csv.open("w", newline="") as f:
+    writer = csv.DictWriter(f, fieldnames=fieldnames)
+    writer.writeheader()
+    writer.writerows(summary_rows)
+
+print("")
+print("=== CatBoost Granite Housekeeping Grid Summary ===")
+with out_csv.open() as f:
+    print(f.read().strip())
+print(f"Wrote summary: {out_csv}")
+PY
+
+echo "Job finished: $(date)"
