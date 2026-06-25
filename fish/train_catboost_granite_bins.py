@@ -84,6 +84,9 @@ def main() -> None:
     embeddings = None
     if args.feature_mode in ("satellite", "all"):
         embeddings = load_or_extract_embeddings(args, rows)
+        if args.prepare_embeddings_only:
+            print("Prepared embeddings only; exiting before CatBoost training.", flush=True)
+            return
     else:
         embeddings = np.empty((len(rows), 0), dtype=np.float32)
     feature_matrix, feature_names = build_feature_matrix(rows, embeddings, metadata_transform)
@@ -173,6 +176,10 @@ def load_or_extract_embeddings(args: argparse.Namespace, rows: list[dict[str, st
             batches.append(pooled)
             print(f"Embedded {min(start + args.embedding_batch_size, len(rows)):,}/{len(rows):,}", flush=True)
     embeddings = np.concatenate(batches, axis=0)
+    if args.save_embeddings_npy:
+        args.save_embeddings_npy.parent.mkdir(parents=True, exist_ok=True)
+        np.save(args.save_embeddings_npy, embeddings)
+        print(f"Saved embeddings: {args.save_embeddings_npy} shape={embeddings.shape}", flush=True)
     if args.save_artifacts:
         np.save(args.out_dir / "granite_pooled_embeddings.npy", embeddings)
     return embeddings
@@ -480,6 +487,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--embeddings-npy", type=Path)
+    parser.add_argument("--save-embeddings-npy", type=Path, help="Save extracted Granite embeddings to this .npy path for reuse.")
+    parser.add_argument("--prepare-embeddings-only", action="store_true", help="Extract/save embeddings and exit before fitting CatBoost models.")
     parser.add_argument("--embedding-batch-size", type=int, default=16)
     parser.add_argument("--device")
     parser.add_argument("--nan-fill-value", type=float, default=0.0)

@@ -39,6 +39,8 @@ NAN_FILL_VALUE="${NAN_FILL_VALUE:-0.0}"
 REPLACE_PATH_PREFIX="${REPLACE_PATH_PREFIX:-}"
 REQUIRE_TILES="${REQUIRE_TILES:-1}"
 EMBEDDINGS_NPY="${EMBEDDINGS_NPY:-}"
+SAVE_EMBEDDINGS_NPY="${SAVE_EMBEDDINGS_NPY:-}"
+PREPARE_EMBEDDINGS_ONLY="${PREPARE_EMBEDDINGS_ONLY:-0}"
 SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
 
@@ -81,6 +83,8 @@ echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "Replace path prefix: ${REPLACE_PATH_PREFIX:-unset}"
 echo "Embeddings npy: ${EMBEDDINGS_NPY:-unset}"
+echo "Save embeddings npy: ${SAVE_EMBEDDINGS_NPY:-unset}"
+echo "Prepare embeddings only: ${PREPARE_EMBEDDINGS_ONLY}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 LOCAL_FILE_ARGS=()
@@ -99,6 +103,12 @@ fi
 EMBEDDING_ARGS=()
 if [ -n "${EMBEDDINGS_NPY}" ]; then
   EMBEDDING_ARGS=(--embeddings-npy "${EMBEDDINGS_NPY}")
+fi
+if [ -n "${SAVE_EMBEDDINGS_NPY}" ]; then
+  EMBEDDING_ARGS+=(--save-embeddings-npy "${SAVE_EMBEDDINGS_NPY}")
+fi
+if [ "${PREPARE_EMBEDDINGS_ONLY}" = "1" ]; then
+  EMBEDDING_ARGS+=(--prepare-embeddings-only)
 fi
 SAVE_ARGS=()
 if [ "${SAVE_ARTIFACTS}" = "1" ]; then

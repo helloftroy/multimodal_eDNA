@@ -21,10 +21,52 @@ PLAIN_MANIFEST="${PLAIN_MANIFEST:-gf_maxn_top10_granite_manifest.csv}"
 ECOLOGY_MANIFEST="${ECOLOGY_MANIFEST:-gf_maxn_top10_granite_manifest_ecology.csv}"
 ECOLOGY_SELECTION_CSV_DEFAULT="${ECOLOGY_SELECTION_CSV:-gf_maxn_top10_granite_manifest_ecology.ecology_feature_selection.csv}"
 SEED="${SEED:-7}"
+EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache}"
+PLAIN_EMBEDDINGS_NPY="${PLAIN_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/plain_manifest_granite_pooled_embeddings.npy}"
+ECOLOGY_EMBEDDINGS_NPY="${ECOLOGY_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/ecology_manifest_granite_pooled_embeddings.npy}"
 
-mkdir -p "${BASE_OUT_DIR}/logs"
+mkdir -p "${BASE_OUT_DIR}/logs" "${EMBEDDING_CACHE_DIR}"
 RUN_INDEX="${BASE_OUT_DIR}/run_index.csv"
 echo "run_name,feature_mode,metadata_preset,include_ecology,manifest_csv,out_dir,log_path" > "${RUN_INDEX}"
+
+prepare_embeddings() {
+  local label="$1"
+  local manifest_csv="$2"
+  local embeddings_npy="$3"
+  local prep_out_dir="${BASE_OUT_DIR}/embedding_cache/${label}_prepare"
+  local prep_log="${BASE_OUT_DIR}/logs/prepare_embeddings_${label}.log"
+
+  if [ -s "${embeddings_npy}" ]; then
+    echo "Reusing cached ${label} embeddings: ${embeddings_npy}"
+    return
+  fi
+
+  echo ""
+  echo "######## CATBOOST_GRANITE_PREPARE_EMBEDDINGS_BEGIN ${label} ########"
+  echo "manifest_csv=${manifest_csv}"
+  echo "embeddings_npy=${embeddings_npy}"
+  echo "prep_out_dir=${prep_out_dir}"
+
+  FEATURE_MODE="satellite" \
+  METADATA_PRESET="none" \
+  METADATA_FEATURES="" \
+  MANIFEST_CSV="${manifest_csv}" \
+  INCLUDE_ECOLOGY_FEATURES="0" \
+  ECOLOGY_FEATURES="" \
+  ECOLOGY_SELECTION_CSV="" \
+  OUT_DIR="${prep_out_dir}" \
+  SEED="${SEED}" \
+  SAVE_ARTIFACTS="0" \
+  SAVE_EMBEDDINGS_NPY="${embeddings_npy}" \
+  PREPARE_EMBEDDINGS_ONLY="1" \
+  bash run_catboost_granite_bins.sbatch "${DATASET}" 2>&1 | tee "${prep_log}"
+
+  if [ ! -s "${embeddings_npy}" ]; then
+    echo "Expected embedding cache was not created: ${embeddings_npy}" >&2
+    exit 1
+  fi
+  echo "######## CATBOOST_GRANITE_PREPARE_EMBEDDINGS_END ${label} ########"
+}
 
 run_case() {
   local run_name="$1"
@@ -36,8 +78,16 @@ run_case() {
   local out_dir="${BASE_OUT_DIR}/${run_name}"
   local log_path="${BASE_OUT_DIR}/logs/${run_name}.log"
   local ecology_selection_csv=""
+  local embeddings_npy=""
   if [ "${include_ecology}" = "1" ]; then
     ecology_selection_csv="${ECOLOGY_SELECTION_CSV_DEFAULT}"
+  fi
+  if [ "${feature_mode}" = "satellite" ] || [ "${feature_mode}" = "all" ]; then
+    if [ "${manifest_csv}" = "${ECOLOGY_MANIFEST}" ]; then
+      embeddings_npy="${ECOLOGY_EMBEDDINGS_NPY}"
+    else
+      embeddings_npy="${PLAIN_EMBEDDINGS_NPY}"
+    fi
   fi
 
   echo ""
@@ -46,6 +96,7 @@ run_case() {
   echo "metadata_preset=${metadata_preset}"
   echo "include_ecology=${include_ecology}"
   echo "manifest_csv=${manifest_csv}"
+  echo "embeddings_npy=${embeddings_npy:-none}"
   echo "out_dir=${out_dir}"
   echo "log_path=${log_path}"
 
@@ -59,11 +110,15 @@ run_case() {
   OUT_DIR="${out_dir}" \
   SEED="${SEED}" \
   SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}" \
+  EMBEDDINGS_NPY="${embeddings_npy}" \
   bash run_catboost_granite_bins.sbatch "${DATASET}" 2>&1 | tee "${log_path}"
 
   echo "${run_name},${feature_mode},${metadata_preset},${include_ecology},${manifest_csv},${out_dir},${log_path}" >> "${RUN_INDEX}"
   echo "######## CATBOOST_GRANITE_GRID_END ${run_name} ########"
 }
+
+prepare_embeddings "plain" "${PLAIN_MANIFEST}" "${PLAIN_EMBEDDINGS_NPY}"
+prepare_embeddings "ecology" "${ECOLOGY_MANIFEST}" "${ECOLOGY_EMBEDDINGS_NPY}"
 
 run_case "01_satellite_only_no_ecology" "satellite" "none" "0" "${PLAIN_MANIFEST}"
 run_case "02_satellite_plus_ecology_no_metadata" "satellite" "none" "1" "${ECOLOGY_MANIFEST}"
