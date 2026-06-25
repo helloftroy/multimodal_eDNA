@@ -31,7 +31,13 @@ from sklearn.model_selection import StratifiedKFold, train_test_split
 REPO_DIR = Path(__file__).resolve().parents[1]
 PROJECT_DIR = REPO_DIR.parent
 EDNA_PROCESSED = PROJECT_DIR / "eDNA_data_sources" / "processed"
-NMF_DIR = EDNA_PROCESSED / "hellinger_nmf_exports"
+EDNA_PROCESSING_DIR = REPO_DIR / "eDNA_processing"
+NMF_DIR = (
+    EDNA_PROCESSING_DIR
+    if (EDNA_PROCESSING_DIR / "16s_hellinger_nmf_k10_scores.csv").exists()
+    and (EDNA_PROCESSING_DIR / "16s_replicate_averaged_metadata.csv").exists()
+    else EDNA_PROCESSED / "hellinger_nmf_exports"
+)
 DEFAULT_FISH_MANIFEST = Path("gf_maxn_top10_granite_manifest.csv")
 DEFAULT_OUT_DIR = Path("model_runs/edna_nmf_bridge")
 

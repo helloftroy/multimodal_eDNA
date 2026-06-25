@@ -20,6 +20,8 @@ MAX_KM="${MAX_KM:-20}"
 TILE_PROGRESS_EVERY="${TILE_PROGRESS_EVERY:-100000}"
 OUT_CSV="${OUT_CSV:-edna_granite_ecology_${ASSAY}_${TRANSFORM}_manifest.csv}"
 EDNA_SCORES="${EDNA_SCORES:-}"
+LOCAL_NMF_METADATA="${ASSAY}_replicate_averaged_metadata.csv"
+FALLBACK_NMF_METADATA="../eDNA_data_sources/processed/hellinger_nmf_exports/${ASSAY}_replicate_averaged_metadata.csv"
 
 TILES_DIRS_DEFAULT=("../satellite/granite_data/tiles" "../satellite/granite_data/tiles 2" "../satellite/granite_data/tiles 3" "../satellite/granite_data/tiles 4")
 TILES_DIRS_TEXT="${TILES_DIRS:-}"
@@ -28,6 +30,14 @@ echo "Python: ${PYTHON_BIN}"
 "${PYTHON_BIN}" --version
 echo "Assay/transform: ${ASSAY}/${TRANSFORM}"
 echo "Output manifest: ${OUT_CSV}"
+if [ -z "${EDNA_SCORES}" ]; then
+  if [ -f "${LOCAL_NMF_METADATA}" ]; then
+    EDNA_SCORES="${LOCAL_NMF_METADATA}"
+  elif [ -f "${FALLBACK_NMF_METADATA}" ]; then
+    EDNA_SCORES="${FALLBACK_NMF_METADATA}"
+  fi
+fi
+echo "eDNA scores/metadata input: ${EDNA_SCORES:-auto PCA default}"
 echo "Max days: ${MAX_DAYS}"
 echo "Max km: ${MAX_KM}"
 

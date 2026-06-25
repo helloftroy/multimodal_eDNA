@@ -19,7 +19,14 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 DRY_RUN="${DRY_RUN:-0}"
 OUT_DIR="${OUT_DIR:-model_runs/edna_nmf_bridge_${DATASET}}"
 RESULTS_CSV="${RESULTS_CSV:-${OUT_DIR}/edna_nmf_bridge_results.csv}"
-NMF_DIR="${NMF_DIR:-../eDNA_data_sources/processed/hellinger_nmf_exports}"
+NMF_DIR="${NMF_DIR:-}"
+if [ -z "${NMF_DIR}" ]; then
+  if [ -f "../eDNA_processing/16s_hellinger_nmf_k10_scores.csv" ] && [ -f "../eDNA_processing/16s_replicate_averaged_metadata.csv" ]; then
+    NMF_DIR="../eDNA_processing"
+  else
+    NMF_DIR="../eDNA_data_sources/processed/hellinger_nmf_exports"
+  fi
+fi
 EDNA_EMBEDDINGS_NPY="${EDNA_EMBEDDINGS_NPY:-}"
 EDNA_EMBEDDING_MANIFEST_CSV="${EDNA_EMBEDDING_MANIFEST_CSV:-}"
 FISH_EMBEDDINGS_NPY="${FISH_EMBEDDINGS_NPY:-}"
