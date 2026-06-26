@@ -17,6 +17,7 @@ echo "Working directory: $(pwd)"
 DATASET="${1:-${DATASET:-gf}}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
+BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 FEATURE_MODE="${FEATURE_MODE:-all}"
 METADATA_PRESET="${METADATA_PRESET:-catboost}"
@@ -85,6 +86,7 @@ echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Iterations: ${ITERATIONS}"
 echo "Seed: ${SEED}"
 echo "Save artifacts: ${SAVE_ARTIFACTS}"
+echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-unset}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "Replace path prefix: ${REPLACE_PATH_PREFIX:-unset}"
@@ -107,8 +109,11 @@ if [ "${REQUIRE_TILES}" = "1" ]; then
 fi
 
 EMBEDDING_ARGS=()
+if [ -n "${BACKBONE_CHECKPOINT}" ]; then
+  EMBEDDING_ARGS+=(--backbone-checkpoint "${BACKBONE_CHECKPOINT}")
+fi
 if [ -n "${EMBEDDINGS_NPY}" ]; then
-  EMBEDDING_ARGS=(--embeddings-npy "${EMBEDDINGS_NPY}")
+  EMBEDDING_ARGS+=(--embeddings-npy "${EMBEDDINGS_NPY}")
 fi
 if [ -n "${SAVE_EMBEDDINGS_NPY}" ]; then
   EMBEDDING_ARGS+=(--save-embeddings-npy "${SAVE_EMBEDDINGS_NPY}")

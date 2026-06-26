@@ -17,6 +17,13 @@ echo "Working directory: $(pwd)"
 DATASET="${1:-${DATASET:-gf}}"
 BASE_OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_${DATASET}_housekeeping_grid}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
+BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT:-}"
+CHECKPOINT_TAG="${CHECKPOINT_TAG:-}"
+if [ -n "${BACKBONE_CHECKPOINT}" ] && [ -z "${CHECKPOINT_TAG}" ]; then
+  checkpoint_base="$(basename "${BACKBONE_CHECKPOINT}")"
+  CHECKPOINT_TAG="${checkpoint_base%.pt}"
+  CHECKPOINT_TAG="${CHECKPOINT_TAG//[^A-Za-z0-9_.-]/_}"
+fi
 case "${DATASET}" in
   combined|all)
     PLAIN_MANIFEST="${PLAIN_MANIFEST:-combined_top10_granite_manifest.csv}"
@@ -33,7 +40,11 @@ case "${DATASET}" in
 esac
 SEED="${SEED:-7}"
 INCLUDE_ECOLOGY_CASES="${INCLUDE_ECOLOGY_CASES:-auto}"
-EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache}"
+if [ -n "${CHECKPOINT_TAG}" ]; then
+  EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache_${CHECKPOINT_TAG}}"
+else
+  EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache}"
+fi
 PLAIN_EMBEDDINGS_NPY="${PLAIN_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/plain_manifest_granite_pooled_embeddings.npy}"
 ECOLOGY_EMBEDDINGS_NPY="${ECOLOGY_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/ecology_manifest_granite_pooled_embeddings.npy}"
 
@@ -49,6 +60,9 @@ fi
 mkdir -p "${BASE_OUT_DIR}/logs" "${EMBEDDING_CACHE_DIR}"
 RUN_INDEX="${BASE_OUT_DIR}/run_index.csv"
 echo "run_name,feature_mode,metadata_preset,include_ecology,manifest_csv,out_dir,log_path" > "${RUN_INDEX}"
+echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-base Granite}"
+echo "Checkpoint tag: ${CHECKPOINT_TAG:-base}"
+echo "Embedding cache dir: ${EMBEDDING_CACHE_DIR}"
 
 prepare_embeddings() {
   local label="$1"
@@ -81,6 +95,7 @@ prepare_embeddings() {
   SAVE_ARTIFACTS="0" \
   SAVE_EMBEDDINGS_NPY="${embeddings_npy}" \
   PREPARE_EMBEDDINGS_ONLY="1" \
+  BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT}" \
   bash run_catboost_granite_bins.sbatch "${DATASET}" 2>&1 | tee "${prep_log}"
 
   if [ ! -s "${embeddings_npy}" ]; then
@@ -134,6 +149,7 @@ run_case() {
   SEED="${SEED}" \
   SAVE_ARTIFACTS="${SAVE_ARTIFACTS:-0}" \
   EMBEDDINGS_NPY="${embeddings_npy}" \
+  BACKBONE_CHECKPOINT="${BACKBONE_CHECKPOINT}" \
   bash run_catboost_granite_bins.sbatch "${DATASET}" 2>&1 | tee "${log_path}"
 
   echo "${run_name},${feature_mode},${metadata_preset},${include_ecology},${manifest_csv},${out_dir},${log_path}" >> "${RUN_INDEX}"

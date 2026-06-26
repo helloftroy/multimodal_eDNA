@@ -26,6 +26,7 @@ try:
     )
     from train_granite_fish_classifier import auprc, auroc
     from train_granite_fish_head import MODEL_NAME, build_granite_backbone, call_backbone_encoder, infer_manifest_target_columns, pool_encoder_outputs, read_manifest_rows
+    from train_granite_fish_bins import load_backbone_checkpoint
 except ModuleNotFoundError:
     from fish.train_catboost_granite_two_step import (
         build_feature_matrix,
@@ -39,6 +40,7 @@ except ModuleNotFoundError:
     )
     from fish.train_granite_fish_classifier import auprc, auroc
     from fish.train_granite_fish_head import MODEL_NAME, build_granite_backbone, call_backbone_encoder, infer_manifest_target_columns, pool_encoder_outputs, read_manifest_rows
+    from fish.train_granite_fish_bins import load_backbone_checkpoint
 
 
 BIN_NAMES = ("zero", "present", "hotspot")
@@ -176,6 +178,8 @@ def load_or_extract_embeddings(args: argparse.Namespace, rows: list[dict[str, st
     print(f"Extracting Granite pooled embeddings on {device}", flush=True)
     backbone, load_summary = build_granite_backbone(args.model_name, args.local_files_only)
     print(load_summary, flush=True)
+    if args.backbone_checkpoint is not None:
+        print(load_backbone_checkpoint(backbone, args.backbone_checkpoint), flush=True)
     backbone.eval().to(device)
 
     batches = []
@@ -533,6 +537,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ecology-features", nargs="+")
     parser.add_argument("--ecology-selection-csv", type=Path, help="Optional Stage 1 feature-selection report written by apply_granite_edna_ecology_to_fish.py.")
     parser.add_argument("--model-name", default=MODEL_NAME)
+    parser.add_argument("--backbone-checkpoint", type=Path, help="Optional continued-pretraining checkpoint with backbone_merged_state_dict or backbone_state_dict.")
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--embeddings-npy", type=Path)
     parser.add_argument("--save-embeddings-npy", type=Path, help="Save extracted Granite embeddings to this .npy path for reuse.")
