@@ -32,9 +32,19 @@ case "${DATASET}" in
     ;;
 esac
 SEED="${SEED:-7}"
+INCLUDE_ECOLOGY_CASES="${INCLUDE_ECOLOGY_CASES:-auto}"
 EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache}"
 PLAIN_EMBEDDINGS_NPY="${PLAIN_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/plain_manifest_granite_pooled_embeddings.npy}"
 ECOLOGY_EMBEDDINGS_NPY="${ECOLOGY_EMBEDDINGS_NPY:-${EMBEDDING_CACHE_DIR}/ecology_manifest_granite_pooled_embeddings.npy}"
+
+if [ "${INCLUDE_ECOLOGY_CASES}" = "auto" ]; then
+  if [ -f "${ECOLOGY_MANIFEST}" ]; then
+    INCLUDE_ECOLOGY_CASES="1"
+  else
+    INCLUDE_ECOLOGY_CASES="0"
+    echo "Ecology manifest not found; running no-ecology cases only: ${ECOLOGY_MANIFEST}"
+  fi
+fi
 
 mkdir -p "${BASE_OUT_DIR}/logs" "${EMBEDDING_CACHE_DIR}"
 RUN_INDEX="${BASE_OUT_DIR}/run_index.csv"
@@ -131,19 +141,25 @@ run_case() {
 }
 
 prepare_embeddings "plain" "${PLAIN_MANIFEST}" "${PLAIN_EMBEDDINGS_NPY}"
-prepare_embeddings "ecology" "${ECOLOGY_MANIFEST}" "${ECOLOGY_EMBEDDINGS_NPY}"
+if [ "${INCLUDE_ECOLOGY_CASES}" = "1" ]; then
+  prepare_embeddings "ecology" "${ECOLOGY_MANIFEST}" "${ECOLOGY_EMBEDDINGS_NPY}"
+fi
 
 run_case "01_satellite_only_no_ecology" "satellite" "none" "0" "${PLAIN_MANIFEST}"
-run_case "02_satellite_plus_ecology_no_metadata" "satellite" "none" "1" "${ECOLOGY_MANIFEST}"
 run_case "03_metadata_only_granite_no_ecology" "metadata" "granite" "0" "${PLAIN_MANIFEST}"
 run_case "04_metadata_only_catboost_no_ecology" "metadata" "catboost" "0" "${PLAIN_MANIFEST}"
-run_case "05_metadata_only_granite_plus_ecology" "metadata" "granite" "1" "${ECOLOGY_MANIFEST}"
-run_case "06_metadata_only_catboost_plus_ecology" "metadata" "catboost" "1" "${ECOLOGY_MANIFEST}"
 run_case "07_satellite_plus_granite_metadata_no_ecology" "all" "granite" "0" "${PLAIN_MANIFEST}"
 run_case "08_satellite_plus_catboost_metadata_no_ecology" "all" "catboost" "0" "${PLAIN_MANIFEST}"
-run_case "09_satellite_plus_granite_metadata_plus_ecology" "all" "granite" "1" "${ECOLOGY_MANIFEST}"
-run_case "10_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
-run_case "11_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
+if [ "${INCLUDE_ECOLOGY_CASES}" = "1" ]; then
+  run_case "02_satellite_plus_ecology_no_metadata" "satellite" "none" "1" "${ECOLOGY_MANIFEST}"
+  run_case "05_metadata_only_granite_plus_ecology" "metadata" "granite" "1" "${ECOLOGY_MANIFEST}"
+  run_case "06_metadata_only_catboost_plus_ecology" "metadata" "catboost" "1" "${ECOLOGY_MANIFEST}"
+  run_case "09_satellite_plus_granite_metadata_plus_ecology" "all" "granite" "1" "${ECOLOGY_MANIFEST}"
+  run_case "10_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
+  run_case "11_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
+else
+  echo "Skipped ecology cases because INCLUDE_ECOLOGY_CASES=${INCLUDE_ECOLOGY_CASES}."
+fi
 
 "${PYTHON_BIN}" - "${RUN_INDEX}" "${BASE_OUT_DIR}/catboost_granite_housekeeping_summary.csv" "${BASE_OUT_DIR}/catboost_granite_housekeeping_target_summary.csv" <<'PY'
 import csv
