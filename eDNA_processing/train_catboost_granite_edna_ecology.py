@@ -149,6 +149,7 @@ def main() -> None:
 
     rows = read_manifest_rows(args.manifest_csv)
     rows = resolve_tile_paths(rows, args.replace_path_prefix)
+    rows = merge_extra_score_tables(rows, args.extra_scores)
     if args.require_tiles and args.feature_mode in {"satellite", "all"}:
         rows = [row for row in rows if Path(row["tile_path"]).exists()]
     if not rows:
@@ -163,6 +164,9 @@ def main() -> None:
         print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
 
     embeddings = load_or_extract_embeddings(args, rows)
+    if args.prepare_embeddings_only:
+        print("Prepared/saved embeddings; exiting before CatBoost training because --prepare-embeddings-only was set.", flush=True)
+        return
     feature_matrix, feature_names = build_feature_matrix(rows, embeddings, args.feature_mode, metadata_features, metadata_mean, metadata_std)
     if feature_matrix.shape[1] == 0:
         raise SystemExit("No features available. Use --feature-mode satellite, metadata, or all.")
@@ -236,7 +240,35 @@ def load_or_extract_embeddings(args: argparse.Namespace, rows: list[dict[str, st
             print(f"Embedded {min(start + args.embedding_batch_size, len(rows)):,}/{len(rows):,}", flush=True)
     embeddings = np.concatenate(batches, axis=0) if batches else np.empty((len(rows), BACKBONE_EMBED_DIM), dtype=np.float32)
     np.save(args.out_dir / "granite_pooled_embeddings.npy", embeddings)
+    if args.save_embeddings_npy:
+        args.save_embeddings_npy.parent.mkdir(parents=True, exist_ok=True)
+        np.save(args.save_embeddings_npy, embeddings)
+        print(f"Saved embeddings: {args.save_embeddings_npy} shape={embeddings.shape}", flush=True)
     return embeddings
+
+
+def merge_extra_score_tables(rows: list[dict[str, str]], extra_paths: list[Path] | None) -> list[dict[str, str]]:
+    if not extra_paths:
+        return rows
+    merged = [dict(row) for row in rows]
+    row_by_group = {row.get("group_id", ""): row for row in merged if row.get("group_id", "")}
+    if not row_by_group:
+        raise SystemExit("Cannot merge --extra-scores because manifest rows do not contain group_id.")
+    for path in extra_paths:
+        extra_rows = read_manifest_rows(path)
+        if not extra_rows:
+            continue
+        value_cols = [col for col in extra_rows[0] if col != "group_id"]
+        copied = 0
+        for extra in extra_rows:
+            target = row_by_group.get(extra.get("group_id", ""))
+            if target is None:
+                continue
+            for col in value_cols:
+                target[col] = extra.get(col, "")
+            copied += 1
+        print(f"Merged extra score table: {path} rows_matched={copied:,} columns={', '.join(value_cols)}", flush=True)
+    return merged
 
 
 def build_feature_matrix(
@@ -530,6 +562,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-name", default=MODEL_NAME)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--target-columns", nargs="+")
+    parser.add_argument("--extra-scores", type=Path, action="append", help="Optional score table(s), joined to manifest rows by group_id before target resolution.")
     parser.add_argument("--include-phys-targets", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--include-pc-targets", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--include-nmf-targets", action=argparse.BooleanOptionalAction, default=False)
@@ -537,6 +570,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--metadata-preset", choices=["ecology", "basis256", "full_basis"], default="basis256")
     parser.add_argument("--metadata-features", nargs="+")
     parser.add_argument("--embeddings-npy", type=Path)
+    parser.add_argument("--save-embeddings-npy", type=Path, help="Save extracted Granite embeddings to this .npy path for reuse.")
+    parser.add_argument("--prepare-embeddings-only", action="store_true", help="Extract/save embeddings and exit before fitting CatBoost models.")
     parser.add_argument("--embedding-batch-size", type=int, default=16)
     parser.add_argument("--device")
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
