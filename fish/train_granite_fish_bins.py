@@ -54,6 +54,7 @@ except ModuleNotFoundError:
 
 
 BIN_NAMES = ("zero", "present", "hotspot")
+CATEGORICAL_METADATA_FEATURES = {"source_dataset", "gear", "region", "sub_region"}
 
 
 class AttentionPool(nn.Module):
@@ -160,6 +161,7 @@ class FishBinDataset(Dataset):
         self.metadata_only = metadata_only
         self.metadata_mean: np.ndarray | None = None
         self.metadata_std: np.ndarray | None = None
+        self.metadata_transform: dict[str, Any] | None = None
         self.ecology_mean: np.ndarray | None = None
         self.ecology_std: np.ndarray | None = None
         self.hotspot_thresholds = np.ones(len(target_columns), dtype=np.float32)
@@ -171,11 +173,11 @@ class FishBinDataset(Dataset):
 
     def __getitem__(self, idx: int):
         row = self.rows[idx]
-        counts = np.array([float(row[col] or 0.0) for col in self.target_columns], dtype=np.float32)
+        counts = np.array([target_count_value(row, col) for col in self.target_columns], dtype=np.float32)
         bins = counts_to_bins(counts, self.hotspot_thresholds)
         ecology = self.ecology_vector(row) if self.ecology_features else None
         if self.metadata_only:
-            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            metadata = self.metadata_vector(row)
             if ecology is not None:
                 return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(ecology), torch.from_numpy(bins), torch.from_numpy(counts)
             return torch.zeros(1, dtype=torch.float32), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
@@ -183,7 +185,7 @@ class FishBinDataset(Dataset):
             data = z["data"].astype(np.float32)
         data = np.nan_to_num(data, nan=self.nan_fill_value, posinf=self.nan_fill_value, neginf=self.nan_fill_value)
         if self.metadata_features:
-            metadata = metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
+            metadata = self.metadata_vector(row)
             if ecology is not None:
                 return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(ecology), torch.from_numpy(bins), torch.from_numpy(counts)
             return torch.from_numpy(data), torch.from_numpy(metadata), torch.from_numpy(bins), torch.from_numpy(counts)
@@ -196,12 +198,22 @@ class FishBinDataset(Dataset):
         self.metadata_mean = mean.astype(np.float32)
         self.metadata_std = std.astype(np.float32)
 
+    def set_metadata_transform(self, transform: dict[str, Any]) -> None:
+        self.metadata_transform = transform
+        self.metadata_mean = np.asarray(transform["numeric_mean"], dtype=np.float32)
+        self.metadata_std = np.asarray(transform["numeric_std"], dtype=np.float32)
+
     def set_ecology_normalization(self, mean: np.ndarray, std: np.ndarray) -> None:
         self.ecology_mean = mean.astype(np.float32)
         self.ecology_std = std.astype(np.float32)
 
     def set_hotspot_thresholds(self, thresholds: np.ndarray) -> None:
         self.hotspot_thresholds = thresholds.astype(np.float32)
+
+    def metadata_vector(self, row: dict[str, str]) -> np.ndarray:
+        if self.metadata_transform is not None:
+            return transformed_metadata_vector(row, self.metadata_transform)
+        return metadata_vector(row, self.metadata_features, self.metadata_mean, self.metadata_std)
 
     def ecology_vector(self, row: dict[str, str]) -> np.ndarray:
         return metadata_vector(row, self.ecology_features, self.ecology_mean, self.ecology_std)
@@ -366,10 +378,12 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     if args.save_artifacts:
         write_hotspot_thresholds(args.out_dir / "hotspot_thresholds.csv", target_columns, hotspot_thresholds, args.hotspot_quantile)
+    metadata_dim = 0
     if metadata_features:
-        metadata_mean, metadata_std = compute_metadata_normalization(rows, train_ds.indices, metadata_features)
-        dataset.set_metadata_normalization(metadata_mean, metadata_std)
-        print_metadata_normalization(metadata_features, metadata_mean, metadata_std)
+        metadata_transform = fit_mlp_metadata_transform(rows, train_ds.indices, metadata_features)
+        dataset.set_metadata_transform(metadata_transform)
+        print_mlp_metadata_transform(metadata_transform)
+        metadata_dim = len(metadata_transform["output_names"])
     if ecology_features:
         ecology_mean, ecology_std = compute_metadata_normalization(rows, train_ds.indices, ecology_features)
         dataset.set_ecology_normalization(ecology_mean, ecology_std)
@@ -392,7 +406,7 @@ def main() -> None:
         head_architecture=args.head_architecture,
         freeze_backbone=not args.train_backbone,
         local_files_only=args.local_files_only,
-        metadata_dim=len(metadata_features),
+        metadata_dim=metadata_dim,
         metadata_hidden_dim=args.metadata_hidden_dim,
         metadata_embedding_dim=args.metadata_embedding_dim,
         ecology_dim=len(ecology_features),
@@ -726,16 +740,18 @@ def evaluate(model, loader, device, args, stage: str = "joint"):
 
 
 def bin_loss(outputs, bins, args, stage: str = "joint"):
+    valid = bins >= 0
     if args.model_structure == "hierarchical":
         presence_logits, hotspot_logits = outputs
         presence = (bins > 0).float()
         hotspot = (bins == 2).float()
         presence_target = smooth_binary_targets(presence, args.label_smoothing)
         hotspot_target = smooth_binary_targets(hotspot, args.label_smoothing)
-        presence_loss = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence_target)
+        presence_loss_raw = nn.functional.binary_cross_entropy_with_logits(presence_logits, presence_target, reduction="none")
+        presence_loss = masked_mean(presence_loss_raw, valid)
         if stage == "presence":
             return presence_loss
-        present_mask = presence > 0.5
+        present_mask = (presence > 0.5) & valid
         if present_mask.any():
             hotspot_loss = nn.functional.binary_cross_entropy_with_logits(hotspot_logits[present_mask], hotspot_target[present_mask])
         else:
@@ -745,15 +761,25 @@ def bin_loss(outputs, bins, args, stage: str = "joint"):
         return presence_loss + args.hotspot_loss_weight * hotspot_loss
     if args.ordinal_loss == "ce":
         logits = outputs
+        valid_flat = valid.reshape(-1)
+        if not valid_flat.any():
+            return logits.sum() * 0.0
         return nn.functional.cross_entropy(
-            logits.reshape(-1, 3),
-            bins.long().reshape(-1),
+            logits.reshape(-1, 3)[valid_flat],
+            bins.long().reshape(-1)[valid_flat],
             label_smoothing=args.label_smoothing,
         )
     logits = outputs
     threshold_targets = torch.stack([(bins > 0).float(), (bins > 1).float()], dim=-1)
     threshold_targets = smooth_binary_targets(threshold_targets, args.label_smoothing)
-    return nn.functional.binary_cross_entropy_with_logits(logits, threshold_targets)
+    loss_raw = nn.functional.binary_cross_entropy_with_logits(logits, threshold_targets, reduction="none")
+    return masked_mean(loss_raw, valid.unsqueeze(-1).expand_as(loss_raw))
+
+
+def masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    mask = mask.to(dtype=values.dtype, device=values.device)
+    denom = mask.sum().clamp_min(1.0)
+    return (values * mask).sum() / denom
 
 
 def make_prediction_head(head_dim: int, hidden_dim: int, output_dim: int, dropout: float, architecture: str) -> nn.Sequential:
@@ -818,20 +844,22 @@ def concat_outputs(batches, args):
 def bin_metrics(outputs, bins, counts, target_columns, epoch, split, args):
     rows = []
     for idx, target in enumerate(target_columns):
-        y_bin = bins[:, idx].astype(np.int32)
+        valid = bins[:, idx] >= 0
+        y_bin = bins[valid, idx].astype(np.int32)
+        target_counts = counts[valid, idx]
         y_presence = (y_bin > 0).astype(np.int32)
         y_hotspot = (y_bin == 2).astype(np.int32)
         if args.model_structure == "hierarchical":
-            presence_prob = outputs["presence_prob"][:, idx]
-            hotspot_given = outputs["hotspot_given_present_prob"][:, idx]
+            presence_prob = outputs["presence_prob"][valid, idx]
+            hotspot_given = outputs["hotspot_given_present_prob"][valid, idx]
             hotspot_prob = presence_prob * hotspot_given
             class_prob = np.stack([1.0 - presence_prob, presence_prob * (1.0 - hotspot_given), hotspot_prob], axis=1)
         else:
-            class_prob = outputs["class_prob"][:, idx, :]
+            class_prob = outputs["class_prob"][valid, idx, :]
             presence_prob = 1.0 - class_prob[:, 0]
             hotspot_prob = class_prob[:, 2]
             hotspot_given = hotspot_prob / np.clip(presence_prob, 1e-8, None)
-        pred_bin = class_prob.argmax(axis=1)
+        pred_bin = class_prob.argmax(axis=1) if len(y_bin) else np.empty((0,), dtype=np.int64)
         present_mask = y_presence == 1
         rows.append(
             {
@@ -852,9 +880,9 @@ def bin_metrics(outputs, bins, counts, target_columns, epoch, split, args):
                 "hotspot_auprc_present_only": auprc(y_hotspot[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
                 "hotspot_prevalence_present_only": float(y_hotspot[present_mask].mean()) if present_mask.any() else math.nan,
                 "bin_accuracy": float((pred_bin == y_bin).mean()) if len(y_bin) else math.nan,
-                "mean_count_zero_bin": mean_or_nan(counts[y_bin == 0, idx]),
-                "mean_count_present_bin": mean_or_nan(counts[y_bin == 1, idx]),
-                "mean_count_hotspot_bin": mean_or_nan(counts[y_bin == 2, idx]),
+                "mean_count_zero_bin": mean_or_nan(target_counts[y_bin == 0]),
+                "mean_count_present_bin": mean_or_nan(target_counts[y_bin == 1]),
+                "mean_count_hotspot_bin": mean_or_nan(target_counts[y_bin == 2]),
             }
         )
     return rows
@@ -863,19 +891,32 @@ def bin_metrics(outputs, bins, counts, target_columns, epoch, split, args):
 def compute_hotspot_thresholds(rows, target_columns, train_indices, quantile):
     thresholds = []
     for target in target_columns:
-        positives = np.array([float(rows[int(idx)].get(target, "0") or 0.0) for idx in train_indices], dtype=np.float32)
+        positives = np.array([target_count_value(rows[int(idx)], target) for idx in train_indices], dtype=np.float32)
+        positives = positives[np.isfinite(positives)]
         positives = positives[positives > 0]
         thresholds.append(float(np.quantile(positives, quantile)) if len(positives) else 1.0)
     return np.array(thresholds, dtype=np.float32)
 
 
 def counts_to_bins(counts, thresholds):
-    bins = np.zeros_like(counts, dtype=np.int64)
-    present = counts > 0
+    bins = np.full_like(counts, -1, dtype=np.int64)
+    valid = np.isfinite(counts)
+    present = valid & (counts > 0)
     bins[present] = 1
-    bins[counts >= thresholds] = 2
-    bins[~present] = 0
+    bins[valid & (counts >= thresholds)] = 2
+    bins[valid & ~present] = 0
     return bins
+
+
+def target_count_value(row: dict[str, str], target: str) -> float:
+    value = row.get(target)
+    if value is None or str(value).strip() == "":
+        return math.nan
+    try:
+        parsed = float(value)
+    except ValueError:
+        return math.nan
+    return parsed if math.isfinite(parsed) else math.nan
 
 
 def unpack_batch(batch):
@@ -911,18 +952,20 @@ def write_split_bin_prevalence(path, rows, target_columns, train_idx, val_idx, t
     out = []
     for split, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
         for target_idx, target in enumerate(target_columns):
-            counts = np.array([float(rows[int(idx)].get(target, "0") or 0.0) for idx in indices], dtype=np.float32)
+            counts = np.array([target_count_value(rows[int(idx)], target) for idx in indices], dtype=np.float32)
             bins = counts_to_bins(counts, np.array([thresholds[target_idx]], dtype=np.float32))
+            valid = bins >= 0
+            valid_bins = bins[valid]
             out.append(
                 {
                     "split": split,
                     "target": target,
-                    "n": int(len(indices)),
-                    "zero_n": int((bins == 0).sum()),
-                    "present_n": int((bins > 0).sum()),
-                    "hotspot_n": int((bins == 2).sum()),
-                    "presence_prevalence": float((bins > 0).mean()) if len(bins) else math.nan,
-                    "hotspot_prevalence": float((bins == 2).mean()) if len(bins) else math.nan,
+                    "n": int(len(valid_bins)),
+                    "zero_n": int((valid_bins == 0).sum()),
+                    "present_n": int((valid_bins > 0).sum()),
+                    "hotspot_n": int((valid_bins == 2).sum()),
+                    "presence_prevalence": float((valid_bins > 0).mean()) if len(valid_bins) else math.nan,
+                    "hotspot_prevalence": float((valid_bins == 2).mean()) if len(valid_bins) else math.nan,
                 }
             )
     write_csv(path, out)
@@ -933,6 +976,8 @@ def write_prediction_csv(path, subset, rows, target_columns, outputs, bins, coun
     for row_i, original_idx in enumerate(subset.indices):
         row = rows[int(original_idx)]
         for target_idx, target in enumerate(target_columns):
+            if bins[row_i, target_idx] < 0:
+                continue
             if args.model_structure == "hierarchical":
                 presence_prob = float(outputs["presence_prob"][row_i, target_idx])
                 hotspot_given = float(outputs["hotspot_given_present_prob"][row_i, target_idx])
@@ -971,6 +1016,7 @@ def save_checkpoint(path, model, args, target_columns, metadata_features, ecolog
             "metadata_features": metadata_features,
             "metadata_mean": dataset.metadata_mean,
             "metadata_std": dataset.metadata_std,
+            "metadata_transform": dataset.metadata_transform,
             "ecology_features": ecology_features,
             "ecology_mean": dataset.ecology_mean,
             "ecology_std": dataset.ecology_std,
@@ -1159,6 +1205,73 @@ def format_value(value):
     return str(value)
 
 
+def fit_mlp_metadata_transform(rows: list[dict[str, str]], train_idx: list[int], metadata_features: list[str]) -> dict[str, Any]:
+    numeric_features = [feature for feature in metadata_features if feature not in CATEGORICAL_METADATA_FEATURES]
+    categorical_features = [feature for feature in metadata_features if feature in CATEGORICAL_METADATA_FEATURES]
+    numeric_mean = np.zeros(len(numeric_features), dtype=np.float32)
+    numeric_std = np.ones(len(numeric_features), dtype=np.float32)
+    if numeric_features:
+        matrix = np.stack([metadata_vector(rows[int(idx)], numeric_features) for idx in train_idx]).astype(np.float32)
+        numeric_mean = matrix.mean(axis=0).astype(np.float32)
+        numeric_std = matrix.std(axis=0).astype(np.float32)
+        numeric_std = np.where(numeric_std < 1e-6, 1.0, numeric_std).astype(np.float32)
+
+    categorical_categories = {}
+    for feature in categorical_features:
+        values = sorted({metadata_categorical_value(rows[int(idx)], feature) for idx in train_idx})
+        categorical_categories[feature] = values or ["NA"]
+
+    output_names = [f"metadata_{feature}" for feature in numeric_features]
+    for feature in categorical_features:
+        output_names.extend([f"metadata_{feature}={category}" for category in categorical_categories[feature]])
+    return {
+        "features": list(metadata_features),
+        "numeric_features": numeric_features,
+        "numeric_mean": numeric_mean,
+        "numeric_std": numeric_std,
+        "categorical_features": categorical_features,
+        "categorical_categories": categorical_categories,
+        "output_names": output_names,
+    }
+
+
+def transformed_metadata_vector(row: dict[str, str], transform: dict[str, Any]) -> np.ndarray:
+    blocks = []
+    numeric_features = transform["numeric_features"]
+    if numeric_features:
+        numeric = metadata_vector(row, numeric_features, transform["numeric_mean"], transform["numeric_std"])
+        blocks.append(numeric.astype(np.float32))
+    for feature in transform["categorical_features"]:
+        categories = transform["categorical_categories"][feature]
+        value = metadata_categorical_value(row, feature)
+        one_hot = np.zeros(len(categories), dtype=np.float32)
+        try:
+            one_hot[categories.index(value)] = 1.0
+        except ValueError:
+            pass
+        blocks.append(one_hot)
+    if not blocks:
+        return np.empty((0,), dtype=np.float32)
+    return np.concatenate(blocks).astype(np.float32)
+
+
+def metadata_categorical_value(row: dict[str, str], feature: str) -> str:
+    value = str(row.get(feature, "") or "").strip()
+    return value if value else "NA"
+
+
+def print_mlp_metadata_transform(transform: dict[str, Any]) -> None:
+    numeric_features = transform["numeric_features"]
+    numeric_mean = transform["numeric_mean"]
+    numeric_std = transform["numeric_std"]
+    if numeric_features:
+        print_metadata_normalization(numeric_features, numeric_mean, numeric_std)
+    for feature in transform["categorical_features"]:
+        categories = transform["categorical_categories"][feature]
+        print(f"Metadata one-hot: {feature} categories={', '.join(categories)}", flush=True)
+    print(f"Metadata expanded dimension: {len(transform['output_names'])}", flush=True)
+
+
 def write_csv(path: Path, rows: list[dict[str, object]]) -> None:
     if not rows:
         return
@@ -1255,6 +1368,7 @@ def parse_args():
     parser.add_argument("--matched-manifest-csv", type=Path)
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--target-columns", nargs="+")
+    parser.add_argument("--target-columns-file", type=Path, help="Newline-delimited target list, useful for combined manifests.")
     parser.add_argument("--top-n-species", type=int, default=10)
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
     parser.add_argument("--require-finite-sst", action="store_true", help="Drop rows whose tile SST channel contains any NaN/inf values before splitting.")

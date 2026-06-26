@@ -478,11 +478,14 @@ def main() -> None:
 
 
 def load_training_rows(args: argparse.Namespace) -> tuple[list[dict[str, str]], list[str]]:
+    target_columns_file = read_target_columns_file(getattr(args, "target_columns_file", None))
     if args.fish_csv:
         rows, target_columns = build_manifest_from_fish_csv(args)
+        if target_columns_file:
+            target_columns = target_columns_file
     else:
         rows = read_manifest_rows(args.manifest_csv)
-        target_columns = args.target_columns or infer_manifest_target_columns(rows)
+        target_columns = target_columns_file or args.target_columns or infer_manifest_target_columns(rows)
 
     if args.matched_manifest_csv:
         write_manifest(rows, args.matched_manifest_csv)
@@ -493,6 +496,12 @@ def load_training_rows(args: argparse.Namespace) -> tuple[list[dict[str, str]], 
     if not args.skip_sst_summary:
         summarize_matched_tile_sst(rows)
     return rows, target_columns
+
+
+def read_target_columns_file(path: Path | None) -> list[str]:
+    if path is None:
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
 
 def read_manifest_rows(path: Path) -> list[dict[str, str]]:
@@ -1334,6 +1343,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--matched-manifest-csv", type=Path, help="Optional path to save the matched fish/tile table used for training.")
     parser.add_argument("--prepare-only", action="store_true", help="Build/load training rows, optionally write --matched-manifest-csv, then exit before model training.")
     parser.add_argument("--target-columns", nargs="+", help="Target columns for manifests/GF, or scientific names for CRCP long CSVs.")
+    parser.add_argument("--target-columns-file", type=Path, help="Newline-delimited target columns, useful for combined manifests.")
     parser.add_argument("--top-n-species", type=int, default=10, help="GF MAXN species targets to choose by event prevalence when --target-columns is omitted.")
     parser.add_argument("--target-transform", choices=["log1p", "none"], default="log1p")
     parser.add_argument("--nan-fill-value", type=float, default=0.0, help="Value used for NaN/inf tile pixels before passing tensors to Granite; default 0.0 is normalized mean.")
