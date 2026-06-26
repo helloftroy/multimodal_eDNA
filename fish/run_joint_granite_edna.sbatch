@@ -17,18 +17,18 @@ echo "SLURM_JOB_ID=${SLURM_JOB_ID:-unset}"
 echo "SLURM_ARRAY_TASK_ID=${SLURM_ARRAY_TASK_ID:-unset}"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-TRAINING_MODE="${TRAINING_MODE:-frozen_encoder}"
+TRAINING_MODE="${TRAINING_MODE:-lora_joint}"
 MODEL_NAME="${MODEL_NAME:-ibm-granite/granite-geospatial-ocean}"
 LOCAL_FILES_ONLY="${LOCAL_FILES_ONLY:-1}"
 
-# These CSVs are intentionally override-friendly because the final joint tables
-# may be generated from manifests/embedding bundles under different names.
-GF_FISH_CSV="${GF_FISH_CSV:-gf_fish.csv}"
-CRCP_FISH_CSV="${CRCP_FISH_CSV:-crcp_fish.csv}"
-FWC_FIM_FISH_CSV="${FWC_FIM_FISH_CSV:-fwc_fim_fish.csv}"
-EDNA_CSV="${EDNA_CSV:-edna_samples.csv}"
-FISH_CSVS="${FISH_CSVS:-${GF_FISH_CSV} ${CRCP_FISH_CSV} ${FWC_FIM_FISH_CSV}}"
-SPECIES_COLUMNS_FILE="${SPECIES_COLUMNS_FILE:-}"
+# Defaults match the generated manifests already used by the other fish/eDNA
+# jobs. Override FISH_CSVS to run separate GF/CRCP/FWC manifests instead.
+FISH_CSVS="${FISH_CSVS:-combined_top10_granite_manifest.csv}"
+FISH_TARGET_COLUMNS_FILE="${FISH_TARGET_COLUMNS_FILE:-combined_top10_granite_targets.txt}"
+EDNA_CSV="${EDNA_CSV:-}"
+EDNA_16S_CSV="${EDNA_16S_CSV:-../eDNA_processing/edna_granite_nmf_16s_hellinger_manifest.csv}"
+EDNA_18S_CSV="${EDNA_18S_CSV:-../eDNA_processing/edna_granite_nmf_18s_hellinger_manifest.csv}"
+SPECIES_COLUMNS_FILE="${SPECIES_COLUMNS_FILE:-${FISH_TARGET_COLUMNS_FILE}}"
 
 BASE_OUT_DIR="${OUT_DIR:-model_runs/joint_granite_edna}"
 SEED="${SEED:-7}"
@@ -69,14 +69,14 @@ export HF_HOME="${HF_HOME:-../hf_cache}"
 export WANDB_MODE="${WANDB_MODE:-offline}"
 
 # Optional lightweight grid. Submit with:
-#   sbatch --array=0-80 run_joint_granite_edna.sbatch
+#   USE_ARRAY_GRID=1 sbatch --array=0-26 run_joint_granite_edna.sbatch
 # Grid axes:
-#   training_mode: frozen_encoder, two_phase, lora_joint
+#   training_mode: lora_joint by default, or set GRID_TRAINING_MODES
 #   shared_dim: 128, 256, 384
 #   edna_batch_fraction: 0.10, 0.15, 0.20
 #   lambda_edna: 0.1, 0.5, 1.0
 if [ -n "${SLURM_ARRAY_TASK_ID:-}" ] && [ "${USE_ARRAY_GRID:-0}" = "1" ]; then
-  MODES=(frozen_encoder two_phase lora_joint)
+  read -r -a MODES <<< "${GRID_TRAINING_MODES:-lora_joint}"
   SHARED_DIMS=(128 256 384)
   EDNA_FRACTIONS=(0.10 0.15 0.20)
   LAMBDA_EDNAS=(0.1 0.5 1.0)
@@ -103,8 +103,10 @@ echo "Python: ${PYTHON_BIN}"
 "${PYTHON_BIN}" --version
 echo "Training mode: ${TRAINING_MODE}"
 echo "Fish CSVs: ${FISH_CSVS}"
-echo "eDNA CSV: ${EDNA_CSV}"
-echo "Species columns file: ${SPECIES_COLUMNS_FILE:-auto/single-label}"
+echo "Fish target columns file: ${SPECIES_COLUMNS_FILE:-auto-infer}"
+echo "eDNA CSV: ${EDNA_CSV:-unset}"
+echo "eDNA 16S CSV: ${EDNA_16S_CSV:-unset}"
+echo "eDNA 18S CSV: ${EDNA_18S_CSV:-unset}"
 echo "Output dir: ${OUT_DIR_FINAL}"
 echo "NMF K: 16S=${NMF_K_16S}, 18S=${NMF_K_18S}"
 echo "Shared dim: ${SHARED_DIM}"
@@ -121,13 +123,31 @@ echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 read -r -a FISH_CSV_ARRAY <<< "${FISH_CSVS}"
-for csv_path in "${FISH_CSV_ARRAY[@]}" "${EDNA_CSV}"; do
+for csv_path in "${FISH_CSV_ARRAY[@]}"; do
   if [ ! -f "${csv_path}" ]; then
     echo "Missing required CSV: ${csv_path}" >&2
-    echo "Set GF_FISH_CSV/CRCP_FISH_CSV/FWC_FIM_FISH_CSV/EDNA_CSV or FISH_CSVS to the prepared joint tables." >&2
+    echo "Set FISH_CSVS to combined_top10_granite_manifest.csv or the separate generated fish manifests." >&2
     exit 2
   fi
 done
+if [ -n "${EDNA_CSV}" ]; then
+  if [ ! -f "${EDNA_CSV}" ]; then
+    echo "Missing required eDNA CSV: ${EDNA_CSV}" >&2
+    exit 2
+  fi
+else
+  for csv_path in "${EDNA_16S_CSV}" "${EDNA_18S_CSV}"; do
+    if [ ! -f "${csv_path}" ]; then
+      echo "Missing required eDNA assay manifest: ${csv_path}" >&2
+      echo "Run the eDNA Granite NMF prepare jobs first, or override EDNA_16S_CSV/EDNA_18S_CSV." >&2
+      exit 2
+    fi
+  done
+fi
+if [ -n "${SPECIES_COLUMNS_FILE}" ] && [ ! -f "${SPECIES_COLUMNS_FILE}" ]; then
+  echo "Fish target columns file not found; falling back to auto-inference: ${SPECIES_COLUMNS_FILE}" >&2
+  SPECIES_COLUMNS_FILE=""
+fi
 
 MODE_ARGS=(--training-mode "${TRAINING_MODE}")
 LOCAL_FILE_ARGS=()
@@ -138,16 +158,22 @@ else
 fi
 SPECIES_ARGS=()
 if [ -n "${SPECIES_COLUMNS_FILE}" ]; then
-  SPECIES_ARGS=(--species-columns-file "${SPECIES_COLUMNS_FILE}")
+  SPECIES_ARGS=(--fish-target-columns-file "${SPECIES_COLUMNS_FILE}")
 fi
 BASELINE_ARGS=()
 if [ -n "${BASELINE_METRICS_CSV}" ]; then
   BASELINE_ARGS=(--baseline-metrics-csv "${BASELINE_METRICS_CSV}")
 fi
+EDNA_ARGS=()
+if [ -n "${EDNA_CSV}" ]; then
+  EDNA_ARGS=(--edna-csv "${EDNA_CSV}")
+else
+  EDNA_ARGS=(--edna-16s-csv "${EDNA_16S_CSV}" --edna-18s-csv "${EDNA_18S_CSV}")
+fi
 
 "${PYTHON_BIN}" joint_granite_edna.py \
   --fish-csv "${FISH_CSV_ARRAY[@]}" \
-  --edna-csv "${EDNA_CSV}" \
+  "${EDNA_ARGS[@]}" \
   "${SPECIES_ARGS[@]}" \
   "${MODE_ARGS[@]}" \
   "${LOCAL_FILE_ARGS[@]}" \
@@ -173,6 +199,7 @@ fi
   --weight-decay "${WEIGHT_DECAY}" \
   --grad-clip "${GRAD_CLIP}" \
   --val-fraction "${VAL_FRACTION}" \
+  --hotspot-quantile "${HOTSPOT_QUANTILE:-0.75}" \
   --lora-rank "${LORA_RANK}" \
   --lora-alpha "${LORA_ALPHA}" \
   --lora-dropout "${LORA_DROPOUT}" \

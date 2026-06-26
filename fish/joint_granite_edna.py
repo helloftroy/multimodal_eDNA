@@ -17,10 +17,12 @@ This script supports three experiment modes:
       Phase 2 freezes the shared encoder and eDNA heads, then trains only fish
       presence/hotspot heads.
 
-Fish labels may be supplied either as scalar columns named presence_label and
-hotspot_label, or as multi-species columns. For multi-species runs, pass
---species-columns-file and use columns named presence_<species>/hotspot_<species>
-or presence__<species>/hotspot__<species>. Blank fish targets are masked out.
+Fish labels may be supplied as scalar columns named presence_label/hotspot_label,
+as multi-species presence_<species>/hotspot_<species> columns, or as ordinary
+fish abundance/count target columns from the Granite manifests. In manifest mode,
+presence/hotspot labels are derived inside this script, and hotspot thresholds
+are computed from train-split positive counts only. Blank combined-manifest fish
+targets are masked out.
 """
 
 from __future__ import annotations
@@ -74,6 +76,34 @@ except ModuleNotFoundError:
 
 EMBEDDING_DIM = BACKBONE_EMBED_DIM
 EPS = 1e-8
+MANIFEST_NON_TARGET_COLUMNS = {
+    "",
+    "tile_path",
+    "tile_date",
+    "tile_lat",
+    "tile_lon",
+    "fish_event_id",
+    "fish_time",
+    "fish_date",
+    "fish_year",
+    "fish_month",
+    "fish_dayofyear",
+    "fish_lat",
+    "fish_lon",
+    "match_day_gap",
+    "match_distance_km",
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
+    "gear",
+    "region",
+    "sub_region",
+    "source_dataset",
+    "dataset_source",
+    "LAB",
+    "REFERENCE",
+}
 
 
 @dataclass
@@ -251,13 +281,18 @@ def main() -> None:
     fish_df = load_fish_tables(args)
     edna_df = load_edna_table(args)
     species = resolve_species(fish_df, args)
-    fish_df, presence_cols, hotspot_cols = attach_fish_label_arrays(fish_df, species)
     edna_df, nmf16_cols, nmf18_cols = attach_edna_target_arrays(edna_df, args.nmf_k_16s, args.nmf_k_18s)
 
     fish_prepared = apply_feature_engineering(fish_df)
     edna_prepared = apply_feature_engineering(edna_df)
     train_fish_idx, val_fish_idx = stratified_split_indices(fish_prepared.df, args.val_fraction, args.seed)
     train_edna_idx, val_edna_idx = stratified_split_indices(edna_prepared.df, args.val_fraction, args.seed + 17)
+    fish_prepared.df, presence_cols, hotspot_cols, threshold_report = attach_fish_label_arrays(
+        fish_prepared.df,
+        species,
+        train_fish_idx,
+        args.hotspot_quantile,
+    )
 
     transform = fit_feature_transform(
         [fish_prepared.df.iloc[train_fish_idx], edna_prepared.df.iloc[train_edna_idx]],
@@ -267,6 +302,7 @@ def main() -> None:
     write_json(args.output_dir / "feature_transform.json", feature_transform_to_json(transform))
     write_lines(args.output_dir / "species.txt", species)
     write_lines(args.output_dir / "metadata_feature_names.txt", transform.output_names)
+    pd.DataFrame(threshold_report).to_csv(args.output_dir / "hotspot_thresholds.csv", index=False)
 
     fish_data = materialize_fish_arrays(fish_prepared.df, transform, presence_cols, hotspot_cols, args)
     edna_data = materialize_edna_arrays(edna_prepared.df, transform, nmf16_cols, nmf18_cols, args)
@@ -655,13 +691,15 @@ def apply_feature_engineering(df: pd.DataFrame) -> PreparedTable:
     lon_col = first_existing_column(out, ["lon", "fish_lon", "tile_lon", "LON_DD"])
     depth_col = first_existing_column(out, ["depth", "ocean_depth_m", "depth_m"])
     day_col = first_existing_column(out, ["dayofyear", "fish_dayofyear", "day_of_year", "doy"])
+    day_sin_col = first_existing_column(out, ["dayofyear_sin", "fish_dayofyear_sin", "tile_dayofyear_sin"])
+    day_cos_col = first_existing_column(out, ["dayofyear_cos", "fish_dayofyear_cos", "tile_dayofyear_cos"])
     gear_col = first_existing_column(out, ["gear", "GEAR"])
     source_col = first_existing_column(out, ["dataset_source", "source_dataset"])
-    if lat_col is None or lon_col is None or day_col is None:
-        raise SystemExit("Input tables must contain lat/lon/dayofyear equivalents.")
+    if lat_col is None or lon_col is None or (day_col is None and (day_sin_col is None or day_cos_col is None)):
+        raise SystemExit("Input tables must contain lat/lon and either dayofyear or dayofyear sin/cos equivalents.")
     out["_lat"] = pd.to_numeric(out[lat_col], errors="coerce")
     out["_lon"] = pd.to_numeric(out[lon_col], errors="coerce")
-    out["_dayofyear"] = pd.to_numeric(out[day_col], errors="coerce")
+    out["_dayofyear"] = pd.to_numeric(out[day_col], errors="coerce") if day_col else np.nan
     out["_depth"] = pd.to_numeric(out[depth_col], errors="coerce") if depth_col else 0.0
     out["_gear"] = out[gear_col].fillna("unknown").astype(str) if gear_col else "unknown"
     out["_dataset_source"] = out[source_col].fillna("unknown").astype(str) if source_col else "unknown"
@@ -670,8 +708,12 @@ def apply_feature_engineering(df: pd.DataFrame) -> PreparedTable:
         out[f"lat_cos_f{freq}"] = np.cos(np.deg2rad(out["_lat"] * freq))
         out[f"lon_sin_f{freq}"] = np.sin(np.deg2rad(out["_lon"] * freq))
         out[f"lon_cos_f{freq}"] = np.cos(np.deg2rad(out["_lon"] * freq))
-    out["dayofyear_sin"] = np.sin(2.0 * np.pi * out["_dayofyear"] / 365.25)
-    out["dayofyear_cos"] = np.cos(2.0 * np.pi * out["_dayofyear"] / 365.25)
+    if day_col:
+        out["dayofyear_sin"] = np.sin(2.0 * np.pi * out["_dayofyear"] / 365.25)
+        out["dayofyear_cos"] = np.cos(2.0 * np.pi * out["_dayofyear"] / 365.25)
+    else:
+        out["dayofyear_sin"] = pd.to_numeric(out[day_sin_col], errors="coerce")
+        out["dayofyear_cos"] = pd.to_numeric(out[day_cos_col], errors="coerce")
     numeric = [
         "_depth",
         "lat_sin_f1",
@@ -739,6 +781,7 @@ def load_fish_tables(args: argparse.Namespace) -> pd.DataFrame:
         if not path.exists():
             raise SystemExit(f"Missing fish CSV: {path}")
         df = pd.read_csv(path)
+        df = resolve_relative_tile_paths(df, path)
         if "dataset_source" not in df.columns and "source_dataset" not in df.columns:
             df["dataset_source"] = path.stem
         frames.append(df)
@@ -748,19 +791,78 @@ def load_fish_tables(args: argparse.Namespace) -> pd.DataFrame:
 
 
 def load_edna_table(args: argparse.Namespace) -> pd.DataFrame:
-    if not args.edna_csv.exists():
-        raise SystemExit(f"Missing eDNA CSV: {args.edna_csv}")
-    df = pd.read_csv(args.edna_csv)
-    if "dataset_source" not in df.columns and "source_dataset" not in df.columns:
-        df["dataset_source"] = "edna"
-    return df
+    if args.edna_csv is not None:
+        if not args.edna_csv.exists():
+            raise SystemExit(f"Missing eDNA CSV: {args.edna_csv}")
+        df = pd.read_csv(args.edna_csv)
+        df = resolve_relative_tile_paths(df, args.edna_csv)
+        if "dataset_source" not in df.columns and "source_dataset" not in df.columns:
+            df["dataset_source"] = "edna"
+        return df
+    if args.edna_16s_csv is None or args.edna_18s_csv is None:
+        raise SystemExit("Pass either --edna-csv or both --edna-16s-csv and --edna-18s-csv.")
+    return merge_edna_assay_tables(args.edna_16s_csv, args.edna_18s_csv, args.nmf_k_16s, args.nmf_k_18s)
+
+
+def merge_edna_assay_tables(path16: Path, path18: Path, k16: int, k18: int) -> pd.DataFrame:
+    if not path16.exists():
+        raise SystemExit(f"Missing 16S eDNA CSV/manifest: {path16}")
+    if not path18.exists():
+        raise SystemExit(f"Missing 18S eDNA CSV/manifest: {path18}")
+    df16 = pd.read_csv(path16)
+    df18 = pd.read_csv(path18)
+    df16 = resolve_relative_tile_paths(df16, path16)
+    df18 = resolve_relative_tile_paths(df18, path18)
+    key = first_existing_column(df16, ["group_id", "sample_id", "fish_event_id"]) or first_existing_column(df18, ["group_id", "sample_id", "fish_event_id"])
+    if key is None or key not in df16.columns or key not in df18.columns:
+        raise SystemExit("Separate eDNA assay manifests must share group_id, sample_id, or fish_event_id.")
+    cols16 = resolve_nmf_columns(df16, "16s", k16)
+    cols18 = resolve_nmf_columns(df18, "18s", k18)
+    left = df16.copy()
+    right_keep = [key] + [col for col in df18.columns if col not in left.columns or col in cols18]
+    right = df18[right_keep].copy()
+    for i, col in enumerate(cols16):
+        left[f"nmf_16s_{i}"] = pd.to_numeric(left[col], errors="coerce")
+    for i, col in enumerate(cols18):
+        right[f"nmf_18s_{i}"] = pd.to_numeric(right[col], errors="coerce")
+    keep18 = [key] + [f"nmf_18s_{i}" for i in range(k18)]
+    merged = left.merge(right[keep18], on=key, how="inner")
+    if merged.empty:
+        raise SystemExit(f"No rows after merging eDNA assay manifests on {key}: {path16} / {path18}")
+    if "dataset_source" not in merged.columns and "source_dataset" not in merged.columns:
+        merged["dataset_source"] = "edna"
+    print(f"Merged eDNA assay manifests on {key}: rows={len(merged):,}", flush=True)
+    return merged
+
+
+def resolve_relative_tile_paths(df: pd.DataFrame, csv_path: Path) -> pd.DataFrame:
+    if "tile_path" not in df.columns:
+        return df
+    base = csv_path.resolve().parent
+    out = df.copy()
+
+    def resolve_one(value: Any) -> str:
+        if pd.isna(value):
+            return ""
+        text = str(value)
+        path = Path(text)
+        if path.is_absolute() or path.exists():
+            return text
+        candidate = base / path
+        return str(candidate) if candidate.exists() else text
+
+    out["tile_path"] = out["tile_path"].map(resolve_one)
+    return out
 
 
 def resolve_species(fish_df: pd.DataFrame, args: argparse.Namespace) -> list[str]:
-    if args.species_columns_file:
-        species = [line.strip() for line in args.species_columns_file.read_text().splitlines() if line.strip()]
+    if args.species_columns_file or args.fish_target_columns_file:
+        path = args.species_columns_file or args.fish_target_columns_file
+        species = [line.strip() for line in path.read_text().splitlines() if line.strip()]
         if species:
             return species
+    if args.fish_target_columns:
+        return list(args.fish_target_columns)
     presence_candidates = [c for c in fish_df.columns if c.startswith("presence__") or c.startswith("presence_")]
     species = []
     for col in presence_candidates:
@@ -771,23 +873,67 @@ def resolve_species(fish_df: pd.DataFrame, args: argparse.Namespace) -> list[str
         return sorted(species)
     if "presence_label" in fish_df.columns and "hotspot_label" in fish_df.columns:
         return [args.single_species_name]
-    raise SystemExit("Could not infer fish species labels. Pass --species-columns-file or provide presence_label/hotspot_label.")
+    inferred = infer_manifest_target_columns(fish_df)
+    if inferred:
+        return inferred
+    raise SystemExit("Could not infer fish targets. Pass --fish-target-columns-file or provide presence/hotspot labels.")
 
 
-def attach_fish_label_arrays(fish_df: pd.DataFrame, species: list[str]) -> tuple[pd.DataFrame, list[str], list[str]]:
+def infer_manifest_target_columns(fish_df: pd.DataFrame) -> list[str]:
+    out = []
+    for col in fish_df.columns:
+        if col in MANIFEST_NON_TARGET_COLUMNS:
+            continue
+        if col.startswith(("granite_emb_", "emb_", "ecology_pred_", "NMF", "PC", "phys_")):
+            continue
+        values = pd.to_numeric(fish_df[col], errors="coerce")
+        if values.notna().any():
+            out.append(col)
+    return out
+
+
+def attach_fish_label_arrays(
+    fish_df: pd.DataFrame,
+    species: list[str],
+    train_idx: np.ndarray,
+    hotspot_quantile: float,
+) -> tuple[pd.DataFrame, list[str], list[str], list[dict[str, Any]]]:
     df = fish_df.copy()
     if len(species) == 1 and "presence_label" in df.columns and "hotspot_label" in df.columns:
-        return df, ["presence_label"], ["hotspot_label"]
+        return df, ["presence_label"], ["hotspot_label"], [{"species": species[0], "source_column": "presence_label", "hotspot_threshold": math.nan}]
     presence_cols = []
     hotspot_cols = []
+    threshold_rows = []
     for name in species:
         presence = first_existing_column(df, [f"presence__{name}", f"presence_{name}", f"{name}_presence"])
         hotspot = first_existing_column(df, [f"hotspot__{name}", f"hotspot_{name}", f"{name}_hotspot"])
-        if presence is None or hotspot is None:
-            raise SystemExit(f"Missing presence/hotspot columns for species '{name}'.")
+        if presence is not None and hotspot is not None:
+            threshold_rows.append({"species": name, "source_column": presence, "hotspot_threshold": math.nan})
+        elif name in df.columns:
+            counts = pd.to_numeric(df[name], errors="coerce")
+            valid = counts.notna()
+            train_counts = counts.iloc[train_idx]
+            train_positive = train_counts[train_counts > 0]
+            threshold = float(np.quantile(train_positive.to_numpy(dtype=float), hotspot_quantile)) if len(train_positive) else math.inf
+            presence = f"presence__{name}"
+            hotspot = f"hotspot__{name}"
+            df[presence] = np.where(valid, (counts > 0).astype(float), np.nan)
+            df[hotspot] = np.where(valid, (counts >= threshold).astype(float), np.nan)
+            threshold_rows.append(
+                {
+                    "species": name,
+                    "source_column": name,
+                    "hotspot_quantile": hotspot_quantile,
+                    "hotspot_threshold": threshold,
+                    "train_positive_n": int(len(train_positive)),
+                    "valid_n": int(valid.sum()),
+                }
+            )
+        else:
+            raise SystemExit(f"Missing presence/hotspot or count column for fish target '{name}'.")
         presence_cols.append(presence)
         hotspot_cols.append(hotspot)
-    return df, presence_cols, hotspot_cols
+    return df, presence_cols, hotspot_cols, threshold_rows
 
 
 def attach_edna_target_arrays(edna_df: pd.DataFrame, k16: int, k18: int) -> tuple[pd.DataFrame, list[str], list[str]]:
@@ -1148,9 +1294,13 @@ def format_float(value: float) -> str:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fish-csv", type=Path, nargs="+", required=True, help="Fish CSVs/manifests; pass GF, CRCP, and FWC tables here.")
-    parser.add_argument("--edna-csv", type=Path, required=True, help="eDNA CSV/manifest with NMF targets.")
+    parser.add_argument("--fish-csv", type=Path, nargs="+", required=True, help="Fish CSVs/manifests; pass combined_top10_granite_manifest.csv or separate GF/CRCP/FWC manifests.")
+    parser.add_argument("--edna-csv", type=Path, default=None, help="Single eDNA CSV/manifest with both 16S and 18S NMF targets.")
+    parser.add_argument("--edna-16s-csv", type=Path, default=None, help="16S eDNA NMF manifest; used with --edna-18s-csv.")
+    parser.add_argument("--edna-18s-csv", type=Path, default=None, help="18S eDNA NMF manifest; used with --edna-16s-csv.")
     parser.add_argument("--species-columns-file", type=Path, default=None, help="One species/target name per line for multi-species labels.")
+    parser.add_argument("--fish-target-columns-file", type=Path, default=None, help="Alias for --species-columns-file, useful with combined_top10_granite_targets.txt.")
+    parser.add_argument("--fish-target-columns", nargs="+", default=None, help="Fish abundance/count target columns to use.")
     parser.add_argument("--single-species-name", default="fish_target")
     parser.add_argument("--training-mode", choices=["frozen_encoder", "lora_joint", "two_phase"], default="frozen_encoder")
     parser.add_argument("--shared-dim", type=int, default=256)
@@ -1173,6 +1323,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--grad-clip", type=float, default=1.0)
     parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument("--hotspot-quantile", type=float, default=0.75)
     parser.add_argument("--lora-rank", type=int, default=8)
     parser.add_argument("--lora-alpha", type=float, default=16.0)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
