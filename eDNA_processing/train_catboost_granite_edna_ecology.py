@@ -55,6 +55,7 @@ PHYS_TARGETS = [
     "phys_pheo",
 ]
 PC_TARGETS = [f"PC{i}" for i in range(1, 21)]
+NMF_TARGETS = [f"NMF{i}" for i in range(1, 41)]
 BASIC_ECOLOGY_METADATA_FEATURES = [
     "fish_lat",
     "fish_lon",
@@ -320,6 +321,8 @@ def resolve_targets(rows: list[dict[str, str]], args: argparse.Namespace) -> lis
         wanted.extend(PHYS_TARGETS)
     if args.include_pc_targets:
         wanted.extend(PC_TARGETS)
+    if args.include_nmf_targets:
+        wanted.extend(NMF_TARGETS)
     return [target for target in wanted if target in rows[0]]
 
 
@@ -529,6 +532,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target-columns", nargs="+")
     parser.add_argument("--include-phys-targets", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--include-pc-targets", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--include-nmf-targets", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--feature-mode", choices=["satellite", "metadata", "all"], default="all")
     parser.add_argument("--metadata-preset", choices=["ecology", "basis256", "full_basis"], default="basis256")
     parser.add_argument("--metadata-features", nargs="+")

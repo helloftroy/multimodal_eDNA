@@ -20,6 +20,7 @@ MAX_KM="${MAX_KM:-20}"
 TILE_PROGRESS_EVERY="${TILE_PROGRESS_EVERY:-100000}"
 OUT_CSV="${OUT_CSV:-edna_granite_ecology_${ASSAY}_${TRANSFORM}_manifest.csv}"
 EDNA_SCORES="${EDNA_SCORES:-}"
+EXTRA_SCORES="${EXTRA_SCORES:-}"
 LOCAL_NMF_METADATA="${ASSAY}_replicate_averaged_metadata.csv"
 FALLBACK_NMF_METADATA="../eDNA_data_sources/processed/hellinger_nmf_exports/${ASSAY}_replicate_averaged_metadata.csv"
 
@@ -38,12 +39,19 @@ if [ -z "${EDNA_SCORES}" ]; then
   fi
 fi
 echo "eDNA scores/metadata input: ${EDNA_SCORES:-auto PCA default}"
+echo "Extra score tables: ${EXTRA_SCORES:-none}"
 echo "Max days: ${MAX_DAYS}"
 echo "Max km: ${MAX_KM}"
 
 SCORE_ARGS=()
 if [ -n "${EDNA_SCORES}" ]; then
   SCORE_ARGS=(--edna-scores "${EDNA_SCORES}")
+fi
+if [ -n "${EXTRA_SCORES}" ]; then
+  read -r -a EXTRA_SCORES_ARRAY <<< "${EXTRA_SCORES}"
+  for extra_score in "${EXTRA_SCORES_ARRAY[@]}"; do
+    SCORE_ARGS+=(--extra-scores "${extra_score}")
+  done
 fi
 
 TILE_ARGS=()

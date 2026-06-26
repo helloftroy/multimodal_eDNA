@@ -48,6 +48,7 @@ PHYS_TARGETS = [
     "phys_pheo",
 ]
 PC_TARGETS = [f"PC{i}" for i in range(1, 21)]
+NMF_TARGETS = [f"NMF{i}" for i in range(1, 41)]
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def default_scores_path(assay: str, transform: str) -> Path:
 
 def load_edna_events(path: Path, args: argparse.Namespace) -> list[EdnaEvent]:
     rows = read_csv(path)
+    rows = merge_extra_score_tables(rows, args.extra_scores)
     events = []
     for row in rows:
         try:
@@ -109,6 +111,29 @@ def load_edna_events(path: Path, args: argparse.Namespace) -> list[EdnaEvent]:
         event_id = row.get("group_id") or row.get("keyfield") or f"{event_time:%Y%m%dT%H%M%S}_{lat:.5f}_{lon:.5f}"
         events.append(EdnaEvent(row=row, event_id=event_id, time=event_time, lat=lat, lon=lon))
     return events
+
+
+def merge_extra_score_tables(rows: list[dict[str, str]], extra_paths: list[Path] | None) -> list[dict[str, str]]:
+    if not extra_paths:
+        return rows
+    merged = [dict(row) for row in rows]
+    row_by_group = {row.get("group_id", ""): row for row in merged if row.get("group_id", "")}
+    for path in extra_paths:
+        extra_rows = read_csv(path)
+        if not extra_rows:
+            continue
+        copied = 0
+        value_cols = [col for col in extra_rows[0] if col != "group_id"]
+        for extra in extra_rows:
+            group_id = extra.get("group_id", "")
+            target = row_by_group.get(group_id)
+            if target is None:
+                continue
+            for col in value_cols:
+                target[col] = extra.get(col, "")
+            copied += 1
+        print(f"Merged extra score table: {path} rows_matched={copied:,} columns={', '.join(value_cols)}", flush=True)
+    return merged
 
 
 def load_tiles(tile_dirs: list[Path], progress_every: int) -> list[Tile]:
@@ -222,7 +247,7 @@ def match_events_to_tiles(
         ]:
             if col in source:
                 row[col] = source.get(col, "")
-        for col in PHYS_TARGETS + PC_TARGETS:
+        for col in PHYS_TARGETS + PC_TARGETS + NMF_TARGETS:
             if col in source:
                 row[col] = source.get(col, "")
         rows.append(row)
@@ -297,6 +322,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--assay", choices=["16s", "18s"], default="16s")
     parser.add_argument("--transform", choices=["hellinger", "clr"], default="hellinger")
     parser.add_argument("--edna-scores", type=Path, help="Optional explicit eDNA PCA score table.")
+    parser.add_argument("--extra-scores", type=Path, action="append", help="Optional extra score table(s), joined by group_id, e.g. NMF scores.")
     parser.add_argument("--out-csv", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--tiles-dir", type=Path, action="append", help="Repeatable Granite tile directory. Defaults to satellite/granite_data/tiles*.")
     parser.add_argument("--max-days", type=int, default=3)

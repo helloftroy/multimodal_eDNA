@@ -36,6 +36,9 @@ EMBEDDINGS_NPY="${EMBEDDINGS_NPY:-}"
 SAVE_MODELS="${SAVE_MODELS:-1}"
 SAVE_PREDICTIONS="${SAVE_PREDICTIONS:-0}"
 TARGET_COLUMNS="${TARGET_COLUMNS:-}"
+INCLUDE_PHYS_TARGETS="${INCLUDE_PHYS_TARGETS:-1}"
+INCLUDE_PC_TARGETS="${INCLUDE_PC_TARGETS:-1}"
+INCLUDE_NMF_TARGETS="${INCLUDE_NMF_TARGETS:-0}"
 MANIFEST_CSV="${MANIFEST_CSV:-edna_granite_ecology_${ASSAY}_${TRANSFORM}_manifest.csv}"
 OUT_DIR="${OUT_DIR:-model_runs/catboost_granite_edna_ecology_${ASSAY}_${TRANSFORM}_${FEATURE_MODE}}"
 export HF_HOME="${HF_HOME:-../hf_cache}"
@@ -51,6 +54,9 @@ echo "Embedding batch size: ${EMBEDDING_BATCH_SIZE}"
 echo "Iterations: ${ITERATIONS}"
 echo "Save models: ${SAVE_MODELS}"
 echo "Save predictions: ${SAVE_PREDICTIONS}"
+echo "Include phys targets: ${INCLUDE_PHYS_TARGETS}"
+echo "Include PC targets: ${INCLUDE_PC_TARGETS}"
+echo "Include NMF targets: ${INCLUDE_NMF_TARGETS}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "Replace path prefix: ${REPLACE_PATH_PREFIX:-unset}"
@@ -87,6 +93,15 @@ TARGET_ARGS=()
 if [ -n "${TARGET_COLUMNS}" ]; then
   read -r -a TARGET_ARRAY <<< "${TARGET_COLUMNS}"
   TARGET_ARGS=(--target-columns "${TARGET_ARRAY[@]}")
+fi
+if [ "${INCLUDE_PHYS_TARGETS}" = "0" ]; then
+  TARGET_ARGS+=(--no-include-phys-targets)
+fi
+if [ "${INCLUDE_PC_TARGETS}" = "0" ]; then
+  TARGET_ARGS+=(--no-include-pc-targets)
+fi
+if [ "${INCLUDE_NMF_TARGETS}" = "1" ]; then
+  TARGET_ARGS+=(--include-nmf-targets)
 fi
 
 "${PYTHON_BIN}" train_catboost_granite_edna_ecology.py \
