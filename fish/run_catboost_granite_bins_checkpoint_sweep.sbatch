@@ -4,7 +4,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
-#SBATCH --time=72:00:00
+#SBATCH --time=48:00:00
 #SBATCH --output=catboost_granite_bins_checkpoint_sweep_%j.out
 #SBATCH --error=catboost_granite_bins_checkpoint_sweep_%j.err
 
