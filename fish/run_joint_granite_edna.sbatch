@@ -28,6 +28,8 @@ FISH_TARGET_COLUMNS_FILE="${FISH_TARGET_COLUMNS_FILE:-combined_top10_granite_tar
 EDNA_CSV="${EDNA_CSV:-}"
 EDNA_16S_CSV="${EDNA_16S_CSV:-../eDNA_processing/edna_granite_nmf_16s_hellinger_manifest.csv}"
 EDNA_18S_CSV="${EDNA_18S_CSV:-../eDNA_processing/edna_granite_nmf_18s_hellinger_manifest.csv}"
+EDNA_16S_NMF_CSV="${EDNA_16S_NMF_CSV:-../eDNA_processing/16s_hellinger_nmf_k${NMF_K_16S:-15}_scores.csv}"
+EDNA_18S_NMF_CSV="${EDNA_18S_NMF_CSV:-../eDNA_processing/18s_hellinger_nmf_k${NMF_K_18S:-15}_scores.csv}"
 SPECIES_COLUMNS_FILE="${SPECIES_COLUMNS_FILE:-${FISH_TARGET_COLUMNS_FILE}}"
 
 BASE_OUT_DIR="${OUT_DIR:-model_runs/joint_granite_edna}"
@@ -107,6 +109,8 @@ echo "Fish target columns file: ${SPECIES_COLUMNS_FILE:-auto-infer}"
 echo "eDNA CSV: ${EDNA_CSV:-unset}"
 echo "eDNA 16S CSV: ${EDNA_16S_CSV:-unset}"
 echo "eDNA 18S CSV: ${EDNA_18S_CSV:-unset}"
+echo "eDNA 16S NMF CSV: ${EDNA_16S_NMF_CSV:-unset}"
+echo "eDNA 18S NMF CSV: ${EDNA_18S_NMF_CSV:-unset}"
 echo "Output dir: ${OUT_DIR_FINAL}"
 echo "NMF K: 16S=${NMF_K_16S}, 18S=${NMF_K_18S}"
 echo "Shared dim: ${SHARED_DIM}"
@@ -143,6 +147,11 @@ else
       exit 2
     fi
   done
+  for csv_path in "${EDNA_16S_NMF_CSV}" "${EDNA_18S_NMF_CSV}"; do
+    if [ -n "${csv_path}" ] && [ ! -f "${csv_path}" ]; then
+      echo "NMF score CSV not found; will rely on NMF columns already present in manifest: ${csv_path}" >&2
+    fi
+  done
 fi
 if [ -n "${SPECIES_COLUMNS_FILE}" ] && [ ! -f "${SPECIES_COLUMNS_FILE}" ]; then
   echo "Fish target columns file not found; falling back to auto-inference: ${SPECIES_COLUMNS_FILE}" >&2
@@ -169,6 +178,12 @@ if [ -n "${EDNA_CSV}" ]; then
   EDNA_ARGS=(--edna-csv "${EDNA_CSV}")
 else
   EDNA_ARGS=(--edna-16s-csv "${EDNA_16S_CSV}" --edna-18s-csv "${EDNA_18S_CSV}")
+  if [ -f "${EDNA_16S_NMF_CSV}" ]; then
+    EDNA_ARGS+=(--edna-16s-nmf-csv "${EDNA_16S_NMF_CSV}")
+  fi
+  if [ -f "${EDNA_18S_NMF_CSV}" ]; then
+    EDNA_ARGS+=(--edna-18s-nmf-csv "${EDNA_18S_NMF_CSV}")
+  fi
 fi
 
 "${PYTHON_BIN}" joint_granite_edna.py \

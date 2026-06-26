@@ -780,7 +780,7 @@ def load_fish_tables(args: argparse.Namespace) -> pd.DataFrame:
     for path in args.fish_csv:
         if not path.exists():
             raise SystemExit(f"Missing fish CSV: {path}")
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, low_memory=False)
         df = resolve_relative_tile_paths(df, path)
         if "dataset_source" not in df.columns and "source_dataset" not in df.columns:
             df["dataset_source"] = path.stem
@@ -794,28 +794,44 @@ def load_edna_table(args: argparse.Namespace) -> pd.DataFrame:
     if args.edna_csv is not None:
         if not args.edna_csv.exists():
             raise SystemExit(f"Missing eDNA CSV: {args.edna_csv}")
-        df = pd.read_csv(args.edna_csv)
+        df = pd.read_csv(args.edna_csv, low_memory=False)
         df = resolve_relative_tile_paths(df, args.edna_csv)
         if "dataset_source" not in df.columns and "source_dataset" not in df.columns:
             df["dataset_source"] = "edna"
         return df
     if args.edna_16s_csv is None or args.edna_18s_csv is None:
         raise SystemExit("Pass either --edna-csv or both --edna-16s-csv and --edna-18s-csv.")
-    return merge_edna_assay_tables(args.edna_16s_csv, args.edna_18s_csv, args.nmf_k_16s, args.nmf_k_18s)
+    return merge_edna_assay_tables(
+        args.edna_16s_csv,
+        args.edna_18s_csv,
+        args.nmf_k_16s,
+        args.nmf_k_18s,
+        args.edna_16s_nmf_csv,
+        args.edna_18s_nmf_csv,
+    )
 
 
-def merge_edna_assay_tables(path16: Path, path18: Path, k16: int, k18: int) -> pd.DataFrame:
+def merge_edna_assay_tables(
+    path16: Path,
+    path18: Path,
+    k16: int,
+    k18: int,
+    nmf_path16: Path | None,
+    nmf_path18: Path | None,
+) -> pd.DataFrame:
     if not path16.exists():
         raise SystemExit(f"Missing 16S eDNA CSV/manifest: {path16}")
     if not path18.exists():
         raise SystemExit(f"Missing 18S eDNA CSV/manifest: {path18}")
-    df16 = pd.read_csv(path16)
-    df18 = pd.read_csv(path18)
+    df16 = pd.read_csv(path16, low_memory=False)
+    df18 = pd.read_csv(path18, low_memory=False)
     df16 = resolve_relative_tile_paths(df16, path16)
     df18 = resolve_relative_tile_paths(df18, path18)
     key = first_existing_column(df16, ["group_id", "sample_id", "fish_event_id"]) or first_existing_column(df18, ["group_id", "sample_id", "fish_event_id"])
     if key is None or key not in df16.columns or key not in df18.columns:
         raise SystemExit("Separate eDNA assay manifests must share group_id, sample_id, or fish_event_id.")
+    df16 = merge_nmf_score_table_if_needed(df16, "16s", k16, nmf_path16)
+    df18 = merge_nmf_score_table_if_needed(df18, "18s", k18, nmf_path18)
     cols16 = resolve_nmf_columns(df16, "16s", k16)
     cols18 = resolve_nmf_columns(df18, "18s", k18)
     left = df16.copy()
@@ -832,6 +848,30 @@ def merge_edna_assay_tables(path16: Path, path18: Path, k16: int, k18: int) -> p
     if "dataset_source" not in merged.columns and "source_dataset" not in merged.columns:
         merged["dataset_source"] = "edna"
     print(f"Merged eDNA assay manifests on {key}: rows={len(merged):,}", flush=True)
+    return merged
+
+
+def merge_nmf_score_table_if_needed(df: pd.DataFrame, assay: str, k: int, score_path: Path | None) -> pd.DataFrame:
+    if find_nmf_columns(df, assay, k) is not None:
+        return df
+    if score_path is None:
+        return df
+    if not score_path.exists():
+        raise SystemExit(f"Missing {assay.upper()} NMF score CSV: {score_path}")
+    key = first_existing_column(df, ["group_id", "sample_id", "fish_event_id"])
+    if key is None:
+        raise SystemExit(f"Cannot join {assay.upper()} NMF scores because manifest lacks group_id/sample_id/fish_event_id.")
+    scores = pd.read_csv(score_path, low_memory=False)
+    if key not in scores.columns:
+        raise SystemExit(f"Cannot join {assay.upper()} NMF scores because {score_path} lacks {key}.")
+    score_cols = find_nmf_columns(scores, assay, k)
+    if score_cols is None:
+        raise SystemExit(f"Could not find {k} {assay.upper()} NMF columns in score CSV: {score_path}")
+    rename = {col: f"nmf_{assay}_{i}" for i, col in enumerate(score_cols)}
+    scores = scores[[key] + score_cols].rename(columns=rename)
+    merged = df.merge(scores, on=key, how="left")
+    matched = int(merged[f"nmf_{assay}_0"].notna().sum()) if f"nmf_{assay}_0" in merged.columns else 0
+    print(f"Joined {assay.upper()} NMF scores from {score_path}: matched_rows={matched:,}/{len(df):,}", flush=True)
     return merged
 
 
@@ -943,6 +983,13 @@ def attach_edna_target_arrays(edna_df: pd.DataFrame, k16: int, k18: int) -> tupl
 
 
 def resolve_nmf_columns(df: pd.DataFrame, assay: str, k: int) -> list[str]:
+    cols = find_nmf_columns(df, assay, k)
+    if cols is not None:
+        return cols
+    raise SystemExit(f"Could not find {k} {assay.upper()} NMF columns. Tried nmf_{assay}_0.. and NMF1..NMF{k}.")
+
+
+def find_nmf_columns(df: pd.DataFrame, assay: str, k: int) -> list[str] | None:
     candidates = [f"nmf_{assay}_{i}" for i in range(k)]
     if all(col in df.columns for col in candidates):
         return candidates
@@ -952,7 +999,7 @@ def resolve_nmf_columns(df: pd.DataFrame, assay: str, k: int) -> list[str]:
     one_based = [f"NMF{i}" for i in range(1, k + 1)]
     if all(col in df.columns for col in one_based):
         return one_based
-    raise SystemExit(f"Could not find {k} {assay.upper()} NMF columns. Tried nmf_{assay}_0.. and NMF1..NMF{k}.")
+    return None
 
 
 def materialize_fish_arrays(
@@ -1298,6 +1345,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--edna-csv", type=Path, default=None, help="Single eDNA CSV/manifest with both 16S and 18S NMF targets.")
     parser.add_argument("--edna-16s-csv", type=Path, default=None, help="16S eDNA NMF manifest; used with --edna-18s-csv.")
     parser.add_argument("--edna-18s-csv", type=Path, default=None, help="18S eDNA NMF manifest; used with --edna-16s-csv.")
+    parser.add_argument("--edna-16s-nmf-csv", type=Path, default=None, help="Optional 16S NMF score CSV joined to the 16S manifest by group_id.")
+    parser.add_argument("--edna-18s-nmf-csv", type=Path, default=None, help="Optional 18S NMF score CSV joined to the 18S manifest by group_id.")
     parser.add_argument("--species-columns-file", type=Path, default=None, help="One species/target name per line for multi-species labels.")
     parser.add_argument("--fish-target-columns-file", type=Path, default=None, help="Alias for --species-columns-file, useful with combined_top10_granite_targets.txt.")
     parser.add_argument("--fish-target-columns", nargs="+", default=None, help="Fish abundance/count target columns to use.")
