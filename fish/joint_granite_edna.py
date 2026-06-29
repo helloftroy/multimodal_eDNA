@@ -687,19 +687,32 @@ def load_tile_batch(paths: np.ndarray, nan_fill_value: float, device: torch.devi
 def apply_feature_engineering(df: pd.DataFrame) -> PreparedTable:
     """Apply identical spatiotemporal feature engineering to fish and eDNA rows."""
     out = df.copy()
-    lat_col = first_existing_column(out, ["lat", "fish_lat", "tile_lat", "LAT_DD"])
-    lon_col = first_existing_column(out, ["lon", "fish_lon", "tile_lon", "LON_DD"])
-    depth_col = first_existing_column(out, ["depth", "ocean_depth_m", "depth_m"])
-    day_col = first_existing_column(out, ["dayofyear", "fish_dayofyear", "day_of_year", "doy"])
+    lat_col = first_existing_column(out, ["lat", "fish_lat", "edna_lat", "tile_lat", "latitude", "decimalLatitude", "LAT_DD"])
+    lon_col = first_existing_column(out, ["lon", "fish_lon", "edna_lon", "tile_lon", "longitude", "decimalLongitude", "LON_DD"])
+    depth_col = first_existing_column(out, ["depth", "ocean_depth_m", "depth_m", "sample_depth_m", "minimumDepthInMeters"])
+    day_col = first_existing_column(out, ["dayofyear", "fish_dayofyear", "tile_dayofyear", "day_of_year", "doy"])
     day_sin_col = first_existing_column(out, ["dayofyear_sin", "fish_dayofyear_sin", "tile_dayofyear_sin"])
     day_cos_col = first_existing_column(out, ["dayofyear_cos", "fish_dayofyear_cos", "tile_dayofyear_cos"])
+    date_col = first_existing_column(out, ["fish_time", "edna_time", "eventDateZulu", "eventDate", "tile_date", "date"])
     gear_col = first_existing_column(out, ["gear", "GEAR"])
     source_col = first_existing_column(out, ["dataset_source", "source_dataset"])
-    if lat_col is None or lon_col is None or (day_col is None and (day_sin_col is None or day_cos_col is None)):
-        raise SystemExit("Input tables must contain lat/lon and either dayofyear or dayofyear sin/cos equivalents.")
+    if lat_col is None or lon_col is None or (day_col is None and date_col is None and (day_sin_col is None or day_cos_col is None)):
+        available = ", ".join(str(col) for col in out.columns[:80])
+        raise SystemExit(
+            "Input tables must contain lat/lon and day information. "
+            "Accepted lat/lon aliases include lat/fish_lat/edna_lat/tile_lat and lon/fish_lon/edna_lon/tile_lon. "
+            "Accepted day aliases include dayofyear/fish_dayofyear/tile_dayofyear, dayofyear sin/cos, "
+            "or date columns like fish_time/eventDateZulu/tile_date. "
+            f"First available columns: {available}"
+        )
     out["_lat"] = pd.to_numeric(out[lat_col], errors="coerce")
     out["_lon"] = pd.to_numeric(out[lon_col], errors="coerce")
-    out["_dayofyear"] = pd.to_numeric(out[day_col], errors="coerce") if day_col else np.nan
+    if day_col:
+        out["_dayofyear"] = pd.to_numeric(out[day_col], errors="coerce")
+    elif date_col:
+        out["_dayofyear"] = date_to_dayofyear(out[date_col])
+    else:
+        out["_dayofyear"] = np.nan
     out["_depth"] = pd.to_numeric(out[depth_col], errors="coerce") if depth_col else 0.0
     out["_gear"] = out[gear_col].fillna("unknown").astype(str) if gear_col else "unknown"
     out["_dataset_source"] = out[source_col].fillna("unknown").astype(str) if source_col else "unknown"
@@ -708,7 +721,7 @@ def apply_feature_engineering(df: pd.DataFrame) -> PreparedTable:
         out[f"lat_cos_f{freq}"] = np.cos(np.deg2rad(out["_lat"] * freq))
         out[f"lon_sin_f{freq}"] = np.sin(np.deg2rad(out["_lon"] * freq))
         out[f"lon_cos_f{freq}"] = np.cos(np.deg2rad(out["_lon"] * freq))
-    if day_col:
+    if day_col or date_col:
         out["dayofyear_sin"] = np.sin(2.0 * np.pi * out["_dayofyear"] / 365.25)
         out["dayofyear_cos"] = np.cos(2.0 * np.pi * out["_dayofyear"] / 365.25)
     else:
@@ -1311,6 +1324,14 @@ def first_existing_column(df: pd.DataFrame, names: list[str]) -> str | None:
         if name in df.columns:
             return name
     return None
+
+
+def date_to_dayofyear(values: pd.Series) -> pd.Series:
+    parsed = pd.to_datetime(values, errors="coerce", utc=True)
+    out = parsed.dt.dayofyear.astype(float)
+    if out.notna().any():
+        return out.fillna(float(out.median()))
+    return pd.Series(np.nan, index=values.index)
 
 
 def require_columns(df: pd.DataFrame, cols: list[str], label: str) -> None:
