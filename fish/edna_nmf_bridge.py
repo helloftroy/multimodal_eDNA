@@ -53,6 +53,7 @@ GEAR_COLUMN = "gear"
 
 NON_TARGET_COLUMNS = {
     "",
+    "row_index",
     "source_dataset",
     "fish_event_id",
     "fish_time",
@@ -751,7 +752,7 @@ def infer_fish_target_candidates(fish_df: pd.DataFrame, args: argparse.Namespace
     excluded.update(col for col in fish_df.columns if col.startswith("emb_") or col.startswith("granite_pooled_"))
     candidates = []
     for col in fish_df.columns:
-        if col in excluded or col.startswith("ecology_pred_") or col.startswith("embedding_PC"):
+        if col in excluded or col.startswith("ecology_pred_") or col.startswith("embedding_PC") or col.startswith("pca_"):
             continue
         if is_non_species_target_column(col):
             continue
