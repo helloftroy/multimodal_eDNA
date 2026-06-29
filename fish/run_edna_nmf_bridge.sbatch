@@ -41,6 +41,7 @@ TARGET_REPRESENTATIONS="${TARGET_REPRESENTATIONS:-soft_assign soft_probs full_lo
 BRIDGE_FEATURE_SETS="${BRIDGE_FEATURE_SETS:-spatio_only spatio_granite}"
 FISH_FEATURE_COMBOS="${FISH_FEATURE_COMBOS:-fish_granite_baseline edna_only spatio_plus_edna granite_plus_edna}"
 FISH_TARGET_REPORT_CSV="${FISH_TARGET_REPORT_CSV:-${OUT_DIR}/fish_target_report.csv}"
+TARGET_PROBE_ONLY="${TARGET_PROBE_ONLY:-0}"
 CV_FOLDS="${CV_FOLDS:-5}"
 ITERATIONS="${ITERATIONS:-500}"
 LEARNING_RATE="${LEARNING_RATE:-0.05}"
@@ -92,6 +93,7 @@ echo "Fish feature combos: ${FISH_FEATURE_COMBOS}"
 echo "Fish target columns: ${FISH_TARGET_COLUMNS:-infer}"
 echo "Fish target columns file: ${FISH_TARGET_COLUMNS_FILE:-none}"
 echo "Fish target report CSV: ${FISH_TARGET_REPORT_CSV}"
+echo "Target probe only: ${TARGET_PROBE_ONLY}"
 echo "Max fish targets: ${MAX_FISH_TARGETS}"
 echo "CV folds: ${CV_FOLDS}"
 echo "Iterations: ${ITERATIONS}"
@@ -127,7 +129,9 @@ elif [ -n "${FISH_TARGET_COLUMNS_FILE}" ]; then
 fi
 
 GRID_ARGS=()
-if [ "${DRY_RUN}" = "1" ]; then
+if [ "${TARGET_PROBE_ONLY}" = "1" ]; then
+  GRID_ARGS=(--target-probe-only)
+elif [ "${DRY_RUN}" = "1" ]; then
   GRID_ARGS=(--dry_run)
 else
   read -r -a GENE_TYPE_ARRAY <<< "${GENE_TYPES}"

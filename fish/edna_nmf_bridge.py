@@ -102,7 +102,6 @@ def main() -> None:
     bridge_root = args.out_dir / "bridge_models"
     bridge_root.mkdir(parents=True, exist_ok=True)
 
-    cb = import_catboost()
     fish_df, fish_embeddings = load_fish_rows(args)
     target_columns = resolve_fish_targets(fish_df, args)
     if not target_columns:
@@ -112,7 +111,11 @@ def main() -> None:
     print(f"Fish rows: {len(fish_df):,}", flush=True)
     print(f"Fish targets ({len(target_columns)}): {', '.join(target_columns)}", flush=True)
     print(f"Fish target report: {args.fish_target_report_csv}", flush=True)
+    if args.target_probe_only:
+        print("Target probe only requested; exiting before eDNA bridge/fish model training.", flush=True)
+        return
 
+    cb = import_catboost()
     grid = experiment_grid(args)
     result_rows: list[dict[str, Any]] = []
     baseline_combos = [combo for combo in fish_combos_for_args(args) if combo in BASELINE_FISH_COMBOS]
@@ -979,6 +982,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bridge-feature-sets", nargs="+", choices=BRIDGE_FEATURE_SETS, default=list(BRIDGE_FEATURE_SETS))
     parser.add_argument("--fish-feature-combos", nargs="+", choices=FISH_FEATURE_COMBOS + LEGACY_FISH_FEATURE_COMBOS, default=list(FISH_FEATURE_COMBOS))
     parser.add_argument("--fish-target-report-csv", type=Path)
+    parser.add_argument("--target-probe-only", action="store_true", help="Resolve fish targets, write the target report, and exit before model training.")
     parser.add_argument("--dry_run", action="store_true", help="Run only 16S K=10 soft_probs spatio_granite.")
     parser.add_argument("--cv-folds", type=int, default=5)
     parser.add_argument("--bridge-val-fraction", type=float, default=0.2)
