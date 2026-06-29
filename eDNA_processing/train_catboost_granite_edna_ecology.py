@@ -255,7 +255,7 @@ def merge_extra_score_tables(rows: list[dict[str, str]], extra_paths: list[Path]
     if not row_by_group:
         raise SystemExit("Cannot merge --extra-scores because manifest rows do not contain group_id.")
     for path in extra_paths:
-        extra_rows = read_manifest_rows(path)
+        extra_rows = read_plain_csv(path)
         if not extra_rows:
             continue
         value_cols = [col for col in extra_rows[0] if col != "group_id"]
@@ -269,6 +269,11 @@ def merge_extra_score_tables(rows: list[dict[str, str]], extra_paths: list[Path]
             copied += 1
         print(f"Merged extra score table: {path} rows_matched={copied:,} columns={', '.join(value_cols)}", flush=True)
     return merged
+
+
+def read_plain_csv(path: Path) -> list[dict[str, str]]:
+    with path.open(newline="", errors="replace") as f:
+        return list(csv.DictReader(f))
 
 
 def build_feature_matrix(
@@ -479,7 +484,7 @@ def print_summary(rows: list[dict[str, Any]]) -> None:
 
 def config_payload(args, target_columns, metadata_features, metadata_mean, metadata_std, feature_names):
     return {
-        "args": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
+        "args": stringify_paths(vars(args)),
         "target_columns": target_columns,
         "metadata_features": metadata_features,
         "metadata_standardization": "train_mean_std" if metadata_features else "none",
@@ -487,6 +492,16 @@ def config_payload(args, target_columns, metadata_features, metadata_mean, metad
         "metadata_std": metadata_std.tolist() if metadata_std is not None else [],
         "feature_count": len(feature_names),
     }
+
+
+def stringify_paths(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: stringify_paths(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [stringify_paths(item) for item in value]
+    return value
 
 
 def resolve_tile_paths(rows: list[dict[str, str]], replacements: list[str]) -> list[dict[str, str]]:
