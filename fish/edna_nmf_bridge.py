@@ -76,6 +76,12 @@ NON_TARGET_COLUMNS = {
     "region",
     "sub_region",
 }
+NON_SPECIES_TARGET_NAMES = {
+    "distance_to_shore_km",
+    "log10_distance_to_shore_km",
+    "ocean_depth_m",
+    "log10_ocean_depth_m",
+}
 
 
 @dataclass(frozen=True)
@@ -705,14 +711,30 @@ def describe_fish_features(fish_combo: str) -> str:
 
 def resolve_fish_targets(fish_df: pd.DataFrame, args: argparse.Namespace) -> list[str]:
     if args.fish_target_columns:
-        validate_requested_targets(fish_df, args.fish_target_columns)
-        return args.fish_target_columns
+        targets = normalize_requested_targets(fish_df, args.fish_target_columns)
+        validate_requested_targets(fish_df, targets)
+        return targets
     if args.fish_target_columns_file:
-        targets = [line.strip() for line in args.fish_target_columns_file.read_text().splitlines() if line.strip()]
+        raw_targets = [line.strip() for line in args.fish_target_columns_file.read_text().splitlines() if line.strip()]
+        targets = normalize_requested_targets(fish_df, raw_targets)
         validate_requested_targets(fish_df, targets)
         return targets
     candidates = infer_fish_target_candidates(fish_df, args)
     return candidates[: args.max_fish_targets] if args.max_fish_targets else candidates
+
+
+def normalize_requested_targets(fish_df: pd.DataFrame, targets: list[str]) -> list[str]:
+    normalized = []
+    for target in targets:
+        if target in fish_df.columns:
+            normalized.append(target)
+            continue
+        prefixed = f"target_{target}"
+        if prefixed in fish_df.columns:
+            normalized.append(prefixed)
+            continue
+        normalized.append(target)
+    return normalized
 
 
 def validate_requested_targets(fish_df: pd.DataFrame, targets: list[str]) -> None:
@@ -728,10 +750,23 @@ def infer_fish_target_candidates(fish_df: pd.DataFrame, args: argparse.Namespace
     for col in fish_df.columns:
         if col in excluded or col.startswith("ecology_pred_") or col.startswith("embedding_PC"):
             continue
+        if is_non_species_target_column(col):
+            continue
         stats_row = fish_target_stats(fish_df[col])
         if stats_row["finite_count"] >= args.min_fish_rows and stats_row["positive_count"] > 0:
             candidates.append(col)
     return candidates
+
+
+def is_non_species_target_column(col: str) -> bool:
+    if col.endswith("_present"):
+        return True
+    if col in NON_SPECIES_TARGET_NAMES:
+        return True
+    if col.startswith("target_"):
+        unprefixed = col.removeprefix("target_")
+        return unprefixed in NON_SPECIES_TARGET_NAMES
+    return False
 
 
 def fish_target_report(fish_df: pd.DataFrame, selected_targets: list[str], args: argparse.Namespace) -> pd.DataFrame:
@@ -745,6 +780,7 @@ def fish_target_report(fish_df: pd.DataFrame, selected_targets: list[str], args:
     for col in report_columns:
         row = {
             "target": col,
+            "display_target": display_target_name(col),
             "selected": int(col in selected),
             "inferred_candidate": int(col in inferred),
         }
@@ -768,6 +804,12 @@ def fish_target_stats(series: pd.Series) -> dict[str, int]:
         "positive_count": int(positive.sum()),
         "zero_count": int(zero.sum()),
     }
+
+
+def display_target_name(target: str) -> str:
+    if target.startswith("target_"):
+        return target.removeprefix("target_")
+    return target
 
 
 def target_values(fish_df: pd.DataFrame, target: str) -> np.ndarray:
