@@ -45,7 +45,9 @@ GENE_TYPES = ("16S", "18S")
 K_VALUES = (5, 10, 15, 20)
 TARGET_REPRESENTATIONS = ("soft_assign", "soft_probs", "full_loadings")
 BRIDGE_FEATURE_SETS = ("spatio_only", "spatio_granite")
-FISH_FEATURE_COMBOS = ("baseline", "edna_only", "granite_plus_edna", "spatio_plus_edna")
+FISH_FEATURE_COMBOS = ("fish_granite_baseline", "edna_only", "spatio_plus_edna", "granite_plus_edna")
+LEGACY_FISH_FEATURE_COMBOS = ("baseline",)
+BASELINE_FISH_COMBOS = {"fish_granite_baseline", "baseline"}
 EMBEDDING_DIM = 512
 GEAR_COLUMN = "gear"
 
@@ -88,6 +90,8 @@ class BridgeArtifacts:
 
 def main() -> None:
     args = parse_args()
+    if args.fish_target_report_csv is None:
+        args.fish_target_report_csv = args.out_dir / "fish_target_report.csv"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bridge_root = args.out_dir / "bridge_models"
     bridge_root.mkdir(parents=True, exist_ok=True)
@@ -97,11 +101,35 @@ def main() -> None:
     target_columns = resolve_fish_targets(fish_df, args)
     if not target_columns:
         raise SystemExit("No fish target columns were found. Pass --fish-target-columns or --fish-target-columns-file.")
+    target_report = fish_target_report(fish_df, target_columns, args)
+    target_report.to_csv(args.fish_target_report_csv, index=False)
     print(f"Fish rows: {len(fish_df):,}", flush=True)
     print(f"Fish targets ({len(target_columns)}): {', '.join(target_columns)}", flush=True)
+    print(f"Fish target report: {args.fish_target_report_csv}", flush=True)
 
     grid = experiment_grid(args)
     result_rows: list[dict[str, Any]] = []
+    baseline_combos = [combo for combo in fish_combos_for_args(args) if combo in BASELINE_FISH_COMBOS]
+    if baseline_combos:
+        print("Running fish Granite baseline once; it does not depend on eDNA bridge settings.", flush=True)
+        baseline_bridge = empty_bridge_artifacts()
+        rows = run_fish_cv(
+            cb=cb,
+            fish_df=fish_df,
+            fish_embeddings=fish_embeddings,
+            predicted_ecology=pd.DataFrame(index=fish_df.index),
+            target_columns=target_columns,
+            gene_type="none",
+            k=0,
+            target_representation="none",
+            bridge_feature_set="none",
+            fish_combo="fish_granite_baseline",
+            bridge=baseline_bridge,
+            args=args,
+        )
+        result_rows.append(rows)
+        write_results(args.results_csv, result_rows)
+
     for gene_type, k, target_representation, bridge_feature_set in grid:
         nmf_scores = load_nmf_scores(gene_type, k, args.nmf_dir)
         edna_metadata = load_edna_metadata(gene_type, args.nmf_dir)
@@ -141,6 +169,8 @@ def main() -> None:
         predicted_ecology.to_csv(bridge_dir / "fish_predicted_ecosystem_features.csv", index=False)
 
         for fish_combo in fish_combos_for_args(args):
+            if fish_combo in BASELINE_FISH_COMBOS:
+                continue
             rows = run_fish_cv(
                 cb=cb,
                 fish_df=fish_df,
@@ -176,7 +206,23 @@ def experiment_grid(args: argparse.Namespace) -> list[tuple[str, int, str, str]]
 
 
 def fish_combos_for_args(args: argparse.Namespace) -> list[str]:
-    return list(args.fish_feature_combos)
+    combos = []
+    for combo in args.fish_feature_combos:
+        normalized = "fish_granite_baseline" if combo == "baseline" else combo
+        if normalized not in combos:
+            combos.append(normalized)
+    return combos
+
+
+def empty_bridge_artifacts() -> BridgeArtifacts:
+    return BridgeArtifacts(
+        model_dir=Path("."),
+        bridge_val_metric=math.nan,
+        detail_values=[],
+        predicted_fish_ecology=pd.DataFrame(),
+        redundant_flag=False,
+        redundant_components=[],
+    )
 
 
 def load_nmf_scores(gene_type: str, k: int, nmf_dir: Path) -> pd.DataFrame:
@@ -528,6 +574,7 @@ def run_fish_cv(
         fish_combo,
         bridge,
         fold_metrics,
+        target_columns,
     )
 
 
@@ -538,11 +585,13 @@ def build_fish_feature_combo(
     fish_combo: str,
 ) -> pd.DataFrame:
     spatio = build_feature_frame(fish_df, None, "spatio_only", label="fish")
-    if fish_combo == "baseline":
+    if fish_combo in BASELINE_FISH_COMBOS:
         if fish_embeddings is None:
-            raise SystemExit("fish_combo=baseline requires fish embeddings.")
+            raise SystemExit("fish_combo=fish_granite_baseline requires fish embeddings.")
         return append_embeddings(spatio, fish_embeddings)
-    if fish_combo in {"edna_only", "spatio_plus_edna"}:
+    if fish_combo == "edna_only":
+        return predicted_ecology.reset_index(drop=True)
+    if fish_combo == "spatio_plus_edna":
         return pd.concat([spatio.reset_index(drop=True), predicted_ecology.reset_index(drop=True)], axis=1)
     if fish_combo == "granite_plus_edna":
         if fish_embeddings is None:
@@ -602,15 +651,21 @@ def summarize_fish_experiment(
     fish_combo: str,
     bridge: BridgeArtifacts,
     fold_metrics: list[dict[str, float]],
+    requested_targets: list[str],
 ) -> dict[str, Any]:
+    evaluated_targets = sorted({row["target"] for row in fold_metrics}) if fold_metrics else []
     return {
         "gene_type": gene_type,
         "K": k,
         "target_representation": target_representation,
         "bridge_feature_set": bridge_feature_set,
+        "bridge_feature_description": describe_bridge_features(bridge_feature_set),
         "fish_feature_combo": fish_combo,
-        "fish_target_count": len({row["target"] for row in fold_metrics}) if fold_metrics else 0,
+        "fish_feature_description": describe_fish_features(fish_combo),
+        "fish_requested_target_count": len(requested_targets),
+        "fish_target_count": len(evaluated_targets),
         "fish_fold_target_count": len(fold_metrics),
+        "fish_evaluated_targets": ",".join(evaluated_targets),
         "mean_presence_auroc": mean_metric(fold_metrics, "presence_auroc"),
         "std_presence_auroc": std_metric(fold_metrics, "presence_auroc"),
         "mean_presence_auprc": mean_metric(fold_metrics, "presence_auprc"),
@@ -626,21 +681,93 @@ def summarize_fish_experiment(
     }
 
 
+def describe_bridge_features(bridge_feature_set: str) -> str:
+    if bridge_feature_set == "spatio_only":
+        return "eDNA metadata only: lat/lon basis, day-of-year, depth, gear"
+    if bridge_feature_set == "spatio_granite":
+        return "eDNA metadata plus eDNA Granite embeddings"
+    if bridge_feature_set == "none":
+        return "not applicable; fish baseline does not train an eDNA bridge"
+    return bridge_feature_set
+
+
+def describe_fish_features(fish_combo: str) -> str:
+    if fish_combo in BASELINE_FISH_COMBOS:
+        return "fish metadata plus fish Granite embeddings"
+    if fish_combo == "edna_only":
+        return "predicted eDNA/NMF features only"
+    if fish_combo == "spatio_plus_edna":
+        return "fish metadata plus predicted eDNA/NMF features"
+    if fish_combo == "granite_plus_edna":
+        return "fish metadata plus fish Granite embeddings plus predicted eDNA/NMF features"
+    return fish_combo
+
+
 def resolve_fish_targets(fish_df: pd.DataFrame, args: argparse.Namespace) -> list[str]:
     if args.fish_target_columns:
+        validate_requested_targets(fish_df, args.fish_target_columns)
         return args.fish_target_columns
     if args.fish_target_columns_file:
-        return [line.strip() for line in args.fish_target_columns_file.read_text().splitlines() if line.strip()]
+        targets = [line.strip() for line in args.fish_target_columns_file.read_text().splitlines() if line.strip()]
+        validate_requested_targets(fish_df, targets)
+        return targets
+    candidates = infer_fish_target_candidates(fish_df, args)
+    return candidates[: args.max_fish_targets] if args.max_fish_targets else candidates
+
+
+def validate_requested_targets(fish_df: pd.DataFrame, targets: list[str]) -> None:
+    missing = [target for target in targets if target not in fish_df.columns]
+    if missing:
+        raise SystemExit(f"Requested fish target columns are missing from fish table: {', '.join(missing)}")
+
+
+def infer_fish_target_candidates(fish_df: pd.DataFrame, args: argparse.Namespace) -> list[str]:
     excluded = set(NON_TARGET_COLUMNS) | set(embedding_columns(fish_df))
     excluded.update(col for col in fish_df.columns if col.startswith("emb_") or col.startswith("granite_pooled_"))
     candidates = []
     for col in fish_df.columns:
         if col in excluded or col.startswith("ecology_pred_") or col.startswith("embedding_PC"):
             continue
-        values = pd.to_numeric(fish_df[col], errors="coerce")
-        if values.notna().sum() >= args.min_fish_rows and (values.fillna(0) > 0).sum() > 0:
+        stats_row = fish_target_stats(fish_df[col])
+        if stats_row["finite_count"] >= args.min_fish_rows and stats_row["positive_count"] > 0:
             candidates.append(col)
-    return candidates[: args.max_fish_targets] if args.max_fish_targets else candidates
+    return candidates
+
+
+def fish_target_report(fish_df: pd.DataFrame, selected_targets: list[str], args: argparse.Namespace) -> pd.DataFrame:
+    inferred = set(infer_fish_target_candidates(fish_df, args))
+    selected = set(selected_targets)
+    report_columns = []
+    for col in fish_df.columns:
+        if col in selected or col in inferred:
+            report_columns.append(col)
+    rows = []
+    for col in report_columns:
+        row = {
+            "target": col,
+            "selected": int(col in selected),
+            "inferred_candidate": int(col in inferred),
+        }
+        row.update(fish_target_stats(fish_df[col]))
+        row["usable_for_cv"] = int(
+            row["finite_count"] >= args.min_fish_rows
+            and row["positive_count"] >= args.cv_folds
+            and row["zero_count"] >= args.cv_folds
+        )
+        rows.append(row)
+    return pd.DataFrame(rows).sort_values(["selected", "usable_for_cv", "positive_count"], ascending=[False, False, False])
+
+
+def fish_target_stats(series: pd.Series) -> dict[str, int]:
+    values = pd.to_numeric(series, errors="coerce")
+    finite = values.notna()
+    positive = finite & (values > 0)
+    zero = finite & (values <= 0)
+    return {
+        "finite_count": int(finite.sum()),
+        "positive_count": int(positive.sum()),
+        "zero_count": int(zero.sum()),
+    }
 
 
 def target_values(fish_df: pd.DataFrame, target: str) -> np.ndarray:
@@ -808,7 +935,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--k-values", nargs="+", type=int, default=list(K_VALUES))
     parser.add_argument("--target-representations", nargs="+", choices=TARGET_REPRESENTATIONS, default=list(TARGET_REPRESENTATIONS))
     parser.add_argument("--bridge-feature-sets", nargs="+", choices=BRIDGE_FEATURE_SETS, default=list(BRIDGE_FEATURE_SETS))
-    parser.add_argument("--fish-feature-combos", nargs="+", choices=FISH_FEATURE_COMBOS, default=list(FISH_FEATURE_COMBOS))
+    parser.add_argument("--fish-feature-combos", nargs="+", choices=FISH_FEATURE_COMBOS + LEGACY_FISH_FEATURE_COMBOS, default=list(FISH_FEATURE_COMBOS))
+    parser.add_argument("--fish-target-report-csv", type=Path)
     parser.add_argument("--dry_run", action="store_true", help="Run only 16S K=10 soft_probs spatio_granite.")
     parser.add_argument("--cv-folds", type=int, default=5)
     parser.add_argument("--bridge-val-fraction", type=float, default=0.2)

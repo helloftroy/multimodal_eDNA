@@ -39,7 +39,8 @@ GENE_TYPES="${GENE_TYPES:-16S 18S}"
 K_VALUES="${K_VALUES:-5 10 15 20}"
 TARGET_REPRESENTATIONS="${TARGET_REPRESENTATIONS:-soft_assign soft_probs full_loadings}"
 BRIDGE_FEATURE_SETS="${BRIDGE_FEATURE_SETS:-spatio_only spatio_granite}"
-FISH_FEATURE_COMBOS="${FISH_FEATURE_COMBOS:-baseline edna_only granite_plus_edna spatio_plus_edna}"
+FISH_FEATURE_COMBOS="${FISH_FEATURE_COMBOS:-fish_granite_baseline edna_only spatio_plus_edna granite_plus_edna}"
+FISH_TARGET_REPORT_CSV="${FISH_TARGET_REPORT_CSV:-${OUT_DIR}/fish_target_report.csv}"
 CV_FOLDS="${CV_FOLDS:-5}"
 ITERATIONS="${ITERATIONS:-500}"
 LEARNING_RATE="${LEARNING_RATE:-0.05}"
@@ -90,6 +91,7 @@ echo "Bridge feature sets: ${BRIDGE_FEATURE_SETS}"
 echo "Fish feature combos: ${FISH_FEATURE_COMBOS}"
 echo "Fish target columns: ${FISH_TARGET_COLUMNS:-infer}"
 echo "Fish target columns file: ${FISH_TARGET_COLUMNS_FILE:-none}"
+echo "Fish target report CSV: ${FISH_TARGET_REPORT_CSV}"
 echo "Max fish targets: ${MAX_FISH_TARGETS}"
 echo "CV folds: ${CV_FOLDS}"
 echo "Iterations: ${ITERATIONS}"
@@ -151,6 +153,7 @@ fi
   --nmf-dir "${NMF_DIR}" \
   --out-dir "${OUT_DIR}" \
   --results-csv "${RESULTS_CSV}" \
+  --fish-target-report-csv "${FISH_TARGET_REPORT_CSV}" \
   --max-fish-targets "${MAX_FISH_TARGETS}" \
   --min-fish-rows "${MIN_FISH_ROWS}" \
   --cv-folds "${CV_FOLDS}" \
