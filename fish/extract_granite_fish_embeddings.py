@@ -63,6 +63,14 @@ DEFAULT_METADATA_COLUMNS = [
     "tile_path",
 ]
 
+REPO_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_TILE_SEARCH_DIRS = [
+    REPO_DIR / "satellite" / "granite_data" / "tiles",
+    REPO_DIR / "satellite" / "granite_data" / "tiles 2",
+    REPO_DIR / "satellite" / "granite_data" / "tiles 3",
+    REPO_DIR / "satellite" / "granite_data" / "tiles 4",
+]
+
 
 def main() -> None:
     args = parse_args()
@@ -72,7 +80,7 @@ def main() -> None:
     rows = read_manifest_rows(args.manifest_csv)
     target_columns = args.target_columns or infer_manifest_target_columns(rows)
     indexed_rows = sample_indexed_rows(rows, args.sample_size, args.seed)
-    indexed_rows = resolve_tile_paths(indexed_rows, args.replace_path_prefix)
+    indexed_rows = resolve_tile_paths(indexed_rows, args.replace_path_prefix, args.tile_search_dir)
     if args.require_tiles:
         before = len(indexed_rows)
         indexed_rows = [(idx, row) for idx, row in indexed_rows if Path(row["tile_path"]).exists()]
@@ -133,12 +141,17 @@ def sample_indexed_rows(rows: list[dict[str, str]], sample_size: int, seed: int)
     return [indexed[idx] for idx in keep]
 
 
-def resolve_tile_paths(rows: list[tuple[int, dict[str, str]]], replacements: list[str]) -> list[tuple[int, dict[str, str]]]:
+def resolve_tile_paths(
+    rows: list[tuple[int, dict[str, str]]],
+    replacements: list[str],
+    tile_search_dirs: list[Path],
+) -> list[tuple[int, dict[str, str]]]:
     parsed = []
     for item in replacements:
         if "=" not in item:
             raise SystemExit("--replace-path-prefix values must look like OLD=NEW")
         parsed.append(tuple(item.split("=", 1)))
+    resolver = TilePathResolver(tile_search_dirs)
     out = []
     for idx, row in rows:
         row = dict(row)
@@ -147,9 +160,48 @@ def resolve_tile_paths(rows: list[tuple[int, dict[str, str]]], replacements: lis
             if path.startswith(old):
                 path = new + path[len(old) :]
                 break
-        row["tile_path"] = path
+        row["tile_path"] = str(resolver.resolve(path))
         out.append((idx, row))
     return out
+
+
+class TilePathResolver:
+    def __init__(self, tile_search_dirs: list[Path]) -> None:
+        self.tile_search_dirs = [path for path in tile_search_dirs if path.exists()]
+        self._basename_index: dict[str, Path] | None = None
+
+    def resolve(self, path_text: str) -> Path:
+        path = Path(path_text)
+        if path.exists():
+            return path
+        suffix_match = self.resolve_by_suffix(path)
+        if suffix_match is not None:
+            return suffix_match
+        basename_match = self.basename_index().get(path.name)
+        if basename_match is not None:
+            return basename_match
+        return path
+
+    def resolve_by_suffix(self, path: Path) -> Path | None:
+        parts = path.parts
+        for marker in ("tiles", "tiles 2", "tiles 3", "tiles 4"):
+            if marker not in parts:
+                continue
+            suffix = Path(*parts[parts.index(marker) + 1 :])
+            for root in self.tile_search_dirs:
+                candidate = root / suffix
+                if candidate.exists():
+                    return candidate
+        return None
+
+    def basename_index(self) -> dict[str, Path]:
+        if self._basename_index is None:
+            index: dict[str, Path] = {}
+            for root in self.tile_search_dirs:
+                for path in root.rglob("*.npz"):
+                    index.setdefault(path.name, path)
+            self._basename_index = index
+        return self._basename_index
 
 
 def load_tile_batch(rows: list[dict[str, str]], nan_fill_value: float) -> torch.Tensor:
@@ -277,6 +329,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device")
     parser.add_argument("--nan-fill-value", type=float, default=0.0)
     parser.add_argument("--replace-path-prefix", action="append", default=[], help="Rewrite tile paths as OLD=NEW. May be repeated.")
+    parser.add_argument(
+        "--tile-search-dir",
+        action="append",
+        type=Path,
+        default=DEFAULT_TILE_SEARCH_DIRS,
+        help="Directory to search when manifest tile_path values are stale. May be repeated.",
+    )
     parser.add_argument("--require-tiles", action="store_true", help="Drop rows whose tile_path does not exist after path rewriting.")
     return parser.parse_args()
 
