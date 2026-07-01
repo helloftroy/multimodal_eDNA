@@ -122,6 +122,8 @@ def main() -> None:
         args.fish_split_report_csv = args.out_dir / "fish_split_bin_prevalence.csv"
     if args.bridge_summary_csv is None:
         args.bridge_summary_csv = args.out_dir / "edna_nmf_bridge_quality_summary.csv"
+    if args.target_metrics_csv is None:
+        args.target_metrics_csv = args.out_dir / "edna_nmf_bridge_target_metrics.csv"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bridge_root = args.out_dir / "bridge_models"
     bridge_root.mkdir(parents=True, exist_ok=True)
@@ -148,12 +150,13 @@ def main() -> None:
     cb = import_catboost()
     grid = experiment_grid(args)
     result_rows: list[dict[str, Any]] = []
+    target_metric_rows: list[dict[str, Any]] = []
     bridge_summary_rows: list[dict[str, Any]] = []
     baseline_combos = [combo for combo in fish_combos_for_args(args) if combo in BASELINE_FISH_COMBOS]
     for baseline_combo in baseline_combos:
         print(f"Running {baseline_combo} once; it does not depend on eDNA bridge settings.", flush=True)
         baseline_bridge = empty_bridge_artifacts()
-        rows = run_fish_cv(
+        rows, target_rows = run_fish_cv(
             cb=cb,
             fish_df=fish_df,
             fish_rows=fish_rows,
@@ -172,7 +175,9 @@ def main() -> None:
             args=args,
         )
         result_rows.append(rows)
+        target_metric_rows.extend(target_rows)
         write_results(args.results_csv, result_rows)
+        write_union_csv(args.target_metrics_csv, target_metric_rows)
 
     for gene_type, k, target_representation, bridge_feature_set in grid:
         nmf_scores = load_nmf_scores(gene_type, k, args.nmf_dir)
@@ -230,7 +235,7 @@ def main() -> None:
         for fish_combo in fish_combos_for_args(args):
             if fish_combo in BASELINE_FISH_COMBOS:
                 continue
-            rows = run_fish_cv(
+            rows, target_rows = run_fish_cv(
                 cb=cb,
                 fish_df=fish_df,
                 fish_rows=fish_rows,
@@ -249,12 +254,16 @@ def main() -> None:
                 args=args,
             )
             result_rows.append(rows)
+            target_metric_rows.extend(target_rows)
             write_results(args.results_csv, result_rows)
+            write_union_csv(args.target_metrics_csv, target_metric_rows)
 
     write_results(args.results_csv, result_rows)
+    write_union_csv(args.target_metrics_csv, target_metric_rows)
     write_union_csv(args.bridge_summary_csv, bridge_summary_rows)
     print_top_configs(result_rows, args.top_n)
     print(f"\nWrote results: {args.results_csv}", flush=True)
+    print(f"Wrote per-target fish metrics: {args.target_metrics_csv}", flush=True)
     print(f"Wrote bridge quality summary: {args.bridge_summary_csv}", flush=True)
 
 
@@ -632,9 +641,10 @@ def run_fish_cv(
     fish_combo: str,
     bridge: BridgeArtifacts,
     args: argparse.Namespace,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     fish_features = build_fish_feature_combo(fish_rows, fish_embeddings, predicted_ecology, fish_combo, train_idx)
     fold_metrics = []
+    target_metric_rows = []
     for target in target_columns:
         y_counts = target_values(fish_df, target)
         available = np.isfinite(y_counts)
@@ -660,9 +670,21 @@ def run_fish_cv(
         metrics = fit_evaluate_fish_split(cb, fish_features, y_bins, target_train_idx, target_val_idx, target_test_idx, args)
         if metrics:
             metrics["target"] = target
+            metrics["display_target"] = display_target_name(target)
             metrics["hotspot_threshold"] = threshold
             fold_metrics.append(metrics)
-    return summarize_fish_experiment(
+            target_metric_rows.append(
+                fish_target_metric_row(
+                    gene_type=gene_type,
+                    k=k,
+                    target_representation=target_representation,
+                    bridge_feature_set=bridge_feature_set,
+                    fish_combo=fish_combo,
+                    bridge=bridge,
+                    metrics=metrics,
+                )
+            )
+    summary = summarize_fish_experiment(
         gene_type,
         k,
         target_representation,
@@ -672,6 +694,7 @@ def run_fish_cv(
         fold_metrics,
         target_columns,
     )
+    return summary, target_metric_rows
 
 
 def build_fish_feature_combo(
@@ -819,6 +842,41 @@ def summarize_fish_experiment(
         "test_bin_accuracy_std_by_target": std_metric(fold_metrics, "test_bin_accuracy"),
         "bridge_val_metric": bridge.bridge_val_metric,
         "bridge_detail_values": json.dumps(bridge.detail_values),
+        "potentially_redundant_with_metadata": int(bridge.redundant_flag),
+        "redundant_components": ",".join(bridge.redundant_components),
+    }
+
+
+def fish_target_metric_row(
+    gene_type: str,
+    k: int,
+    target_representation: str,
+    bridge_feature_set: str,
+    fish_combo: str,
+    bridge: BridgeArtifacts,
+    metrics: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "gene_type": gene_type,
+        "K": k,
+        "target_representation": target_representation,
+        "bridge_feature_set": bridge_feature_set,
+        "bridge_feature_description": describe_bridge_features(bridge_feature_set),
+        "fish_feature_combo": fish_combo,
+        "fish_feature_description": describe_fish_features(fish_combo),
+        "target": metrics.get("target", ""),
+        "display_target": metrics.get("display_target", display_target_name(str(metrics.get("target", "")))),
+        "hotspot_threshold": metrics.get("hotspot_threshold", math.nan),
+        "val_presence_auroc": metrics.get("val_presence_auroc", math.nan),
+        "val_presence_auprc": metrics.get("val_presence_auprc", math.nan),
+        "val_hotspot_auprc_present_only": metrics.get("val_hotspot_auprc", math.nan),
+        "val_bin_accuracy": metrics.get("val_bin_accuracy", math.nan),
+        "test_presence_auroc": metrics.get("test_presence_auroc", math.nan),
+        "test_presence_auprc": metrics.get("test_presence_auprc", math.nan),
+        "test_hotspot_auprc_present_only": metrics.get("test_hotspot_auprc", math.nan),
+        "test_bin_accuracy": metrics.get("test_bin_accuracy", math.nan),
+        "bridge_metric_name": bridge.bridge_metric_name,
+        "bridge_val_metric": bridge.bridge_val_metric,
         "potentially_redundant_with_metadata": int(bridge.redundant_flag),
         "redundant_components": ",".join(bridge.redundant_components),
     }
@@ -1211,6 +1269,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--results-csv", type=Path, default=DEFAULT_OUT_DIR / "edna_nmf_bridge_results.csv")
     parser.add_argument("--bridge-summary-csv", type=Path)
+    parser.add_argument("--target-metrics-csv", type=Path)
     parser.add_argument("--gene-types", nargs="+", choices=GENE_TYPES, default=list(GENE_TYPES))
     parser.add_argument("--k-values", nargs="+", type=int, default=list(K_VALUES))
     parser.add_argument("--target-representations", nargs="+", choices=TARGET_REPRESENTATIONS, default=list(TARGET_REPRESENTATIONS))

@@ -20,6 +20,7 @@ DRY_RUN="${DRY_RUN:-0}"
 OUT_DIR="${OUT_DIR:-model_runs/edna_nmf_bridge_${DATASET}}"
 RESULTS_CSV="${RESULTS_CSV:-${OUT_DIR}/edna_nmf_bridge_results.csv}"
 BRIDGE_SUMMARY_CSV="${BRIDGE_SUMMARY_CSV:-${OUT_DIR}/edna_nmf_bridge_quality_summary.csv}"
+TARGET_METRICS_CSV="${TARGET_METRICS_CSV:-${OUT_DIR}/edna_nmf_bridge_target_metrics.csv}"
 NMF_DIR="${NMF_DIR:-}"
 if [ -z "${NMF_DIR}" ]; then
   if [ -f "../eDNA_processing/16s_hellinger_nmf_k10_scores.csv" ] && [ -f "../eDNA_processing/16s_replicate_averaged_metadata.csv" ]; then
@@ -89,6 +90,7 @@ echo "NMF dir: ${NMF_DIR}"
 echo "Output dir: ${OUT_DIR}"
 echo "Results CSV: ${RESULTS_CSV}"
 echo "Bridge quality summary CSV: ${BRIDGE_SUMMARY_CSV}"
+echo "Target metrics CSV: ${TARGET_METRICS_CSV}"
 echo "Dry run: ${DRY_RUN}"
 echo "Gene types: ${GENE_TYPES}"
 echo "K values: ${K_VALUES}"
@@ -165,6 +167,7 @@ fi
   --out-dir "${OUT_DIR}" \
   --results-csv "${RESULTS_CSV}" \
   --bridge-summary-csv "${BRIDGE_SUMMARY_CSV}" \
+  --target-metrics-csv "${TARGET_METRICS_CSV}" \
   --fish-target-report-csv "${FISH_TARGET_REPORT_CSV}" \
   --fish-split-report-csv "${FISH_SPLIT_REPORT_CSV}" \
   --max-fish-targets "${MAX_FISH_TARGETS}" \
