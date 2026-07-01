@@ -19,13 +19,15 @@ from scipy import stats
 
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_BUNDLE = (
+DEFAULT_BUNDLE_CANDIDATES = [
+    REPO / "eDNA_processing" / "edna_physchem_granite_embeddings_bundle.zip",
     REPO
     / "eDNA_processing"
     / "model_runs"
     / "granite_edna_physchem_embedding_exports"
-    / "edna_physchem_granite_embeddings_bundle.zip"
-)
+    / "edna_physchem_granite_embeddings_bundle.zip",
+]
+DEFAULT_BUNDLE = next((path for path in DEFAULT_BUNDLE_CANDIDATES if path.exists()), DEFAULT_BUNDLE_CANDIDATES[0])
 DEFAULT_OUT_DIR = REPO / "eDNA_processing" / "visuals" / "granite_physchem_heatmap"
 
 PHYSCHEM_SPECS = [
