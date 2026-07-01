@@ -34,3 +34,6 @@ eDNA_processing/data/
 *.zip
 *.SEN3/
 *.npz
+
+# Regenerable figure exports
+figures/outputs/
