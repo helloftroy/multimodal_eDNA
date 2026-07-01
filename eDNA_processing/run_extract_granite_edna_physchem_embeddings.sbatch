@@ -29,6 +29,7 @@ export HF_HOME="${HF_HOME:-../hf_cache}"
 CURRENT_REPO_ROOT="$(cd .. && pwd)"
 LOCAL_REPO_ROOT="${LOCAL_REPO_ROOT:-/Users/hellpark/multimodal_seusmbol/multimodal_granite}"
 REPLACE_PATH_PREFIX="${REPLACE_PATH_PREFIX:-${LOCAL_REPO_ROOT}=${CURRENT_REPO_ROOT}}"
+TILE_SEARCH_DIRS="${TILE_SEARCH_DIRS:-}"
 
 TARGET_COLUMNS=(
   phys_temp
@@ -88,6 +89,7 @@ echo "Require tiles: ${REQUIRE_TILES}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "Replace path prefix: ${REPLACE_PATH_PREFIX:-none}"
+echo "Extra tile search dirs: ${TILE_SEARCH_DIRS:-none}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 
 LOCAL_FILE_ARGS=()
@@ -105,6 +107,14 @@ if [ -n "${REPLACE_PATH_PREFIX}" ]; then
   REPLACE_ARGS=(--replace-path-prefix "${REPLACE_PATH_PREFIX}")
 fi
 
+TILE_SEARCH_ARGS=()
+if [ -n "${TILE_SEARCH_DIRS}" ]; then
+  IFS=':' read -r -a TILE_SEARCH_ARRAY <<< "${TILE_SEARCH_DIRS}"
+  for tile_dir in "${TILE_SEARCH_ARRAY[@]}"; do
+    TILE_SEARCH_ARGS+=(--tile-search-dir "${tile_dir}")
+  done
+fi
+
 "${PYTHON_BIN}" ../fish/extract_granite_fish_embeddings.py \
   --manifest-csv "${MANIFEST_CSV}" \
   --out-dir "${OUT_DIR}" \
@@ -113,6 +123,7 @@ fi
   "${LOCAL_FILE_ARGS[@]}" \
   "${PATH_ARGS[@]}" \
   "${REPLACE_ARGS[@]}" \
+  "${TILE_SEARCH_ARGS[@]}" \
   --target-columns "${TARGET_COLUMNS[@]}" \
   --extra-metadata-columns "${EXTRA_METADATA_COLUMNS[@]}" \
   --sample-size "${SAMPLE_SIZE}" \
