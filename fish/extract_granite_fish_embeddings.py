@@ -86,7 +86,7 @@ def main() -> None:
         indexed_rows = [(idx, row) for idx, row in indexed_rows if Path(row["tile_path"]).exists()]
         print(f"Rows dropped for missing tile_path: {before - len(indexed_rows):,}", flush=True)
     if not indexed_rows:
-        raise SystemExit("No usable rows with tile_path values.")
+        raise SystemExit(missing_tile_message(rows, args.tile_search_dir, args.replace_path_prefix))
 
     device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
     print(f"Rows selected: {len(indexed_rows):,}", flush=True)
@@ -202,6 +202,26 @@ class TilePathResolver:
                     index.setdefault(path.name, path)
             self._basename_index = index
         return self._basename_index
+
+
+def missing_tile_message(rows: list[dict[str, str]], tile_search_dirs: list[Path], replacements: list[str]) -> str:
+    searched = [str(path) for path in tile_search_dirs]
+    existing = [str(path) for path in tile_search_dirs if path.exists()]
+    examples = [row.get("tile_path", "") for row in rows if row.get("tile_path", "")][:5]
+    lines = [
+        "No usable rows with tile_path values.",
+        "Tile search directories:",
+        *(f"  - {path}" for path in searched),
+        "Existing tile search directories:",
+        *(f"  - {path}" for path in existing),
+        "Path prefix rewrites:",
+        *(f"  - {item}" for item in replacements),
+        "Example unresolved manifest tile_path values:",
+        *(f"  - {path}" for path in examples),
+        "If tiles live outside the repo on HPC, submit with:",
+        '  TILE_SEARCH_DIRS="/path/to/tiles:/path/to/tiles 2" sbatch run_extract_granite_edna_physchem_embeddings.sbatch',
+    ]
+    return "\n".join(lines)
 
 
 def load_tile_batch(rows: list[dict[str, str]], nan_fill_value: float) -> torch.Tensor:

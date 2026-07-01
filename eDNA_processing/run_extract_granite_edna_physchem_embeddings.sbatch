@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=edna_phys_granite_embed
+#SBATCH --account=191001-364393
 #SBATCH --partition=gpu-a100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -29,7 +30,7 @@ export HF_HOME="${HF_HOME:-../hf_cache}"
 CURRENT_REPO_ROOT="$(cd .. && pwd)"
 LOCAL_REPO_ROOT="${LOCAL_REPO_ROOT:-/Users/hellpark/multimodal_seusmbol/multimodal_granite}"
 REPLACE_PATH_PREFIX="${REPLACE_PATH_PREFIX:-${LOCAL_REPO_ROOT}=${CURRENT_REPO_ROOT}}"
-TILE_SEARCH_DIRS="${TILE_SEARCH_DIRS:-}"
+TILE_SEARCH_DIRS="${TILE_SEARCH_DIRS:-${TILES_DIRS:-}}"
 
 TARGET_COLUMNS=(
   phys_temp
