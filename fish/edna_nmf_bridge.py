@@ -801,23 +801,22 @@ def summarize_fish_experiment(
         "fish_target_count": len(evaluated_targets),
         "fish_model_target_count": len(fold_metrics),
         "fish_evaluated_targets": ",".join(evaluated_targets),
-        "fish_fold_target_count": len(fold_metrics),
-        "mean_presence_auroc": mean_metric(fold_metrics, "val_presence_auroc"),
-        "std_presence_auroc": std_metric(fold_metrics, "val_presence_auroc"),
-        "mean_presence_auprc": mean_metric(fold_metrics, "val_presence_auprc"),
-        "std_presence_auprc": std_metric(fold_metrics, "val_presence_auprc"),
-        "mean_hotspot_auprc": mean_metric(fold_metrics, "val_hotspot_auprc"),
-        "std_hotspot_auprc": std_metric(fold_metrics, "val_hotspot_auprc"),
-        "mean_bin_accuracy": mean_metric(fold_metrics, "val_bin_accuracy"),
-        "std_bin_accuracy": std_metric(fold_metrics, "val_bin_accuracy"),
         "val_presence_auroc": mean_metric(fold_metrics, "val_presence_auroc"),
         "val_presence_auprc": mean_metric(fold_metrics, "val_presence_auprc"),
         "val_hotspot_auprc_present_only": mean_metric(fold_metrics, "val_hotspot_auprc"),
         "val_bin_accuracy": mean_metric(fold_metrics, "val_bin_accuracy"),
+        "val_presence_auroc_std_by_target": std_metric(fold_metrics, "val_presence_auroc"),
+        "val_presence_auprc_std_by_target": std_metric(fold_metrics, "val_presence_auprc"),
+        "val_hotspot_auprc_present_only_std_by_target": std_metric(fold_metrics, "val_hotspot_auprc"),
+        "val_bin_accuracy_std_by_target": std_metric(fold_metrics, "val_bin_accuracy"),
         "test_presence_auroc": mean_metric(fold_metrics, "test_presence_auroc"),
         "test_presence_auprc": mean_metric(fold_metrics, "test_presence_auprc"),
         "test_hotspot_auprc_present_only": mean_metric(fold_metrics, "test_hotspot_auprc"),
         "test_bin_accuracy": mean_metric(fold_metrics, "test_bin_accuracy"),
+        "test_presence_auroc_std_by_target": std_metric(fold_metrics, "test_presence_auroc"),
+        "test_presence_auprc_std_by_target": std_metric(fold_metrics, "test_presence_auprc"),
+        "test_hotspot_auprc_present_only_std_by_target": std_metric(fold_metrics, "test_hotspot_auprc"),
+        "test_bin_accuracy_std_by_target": std_metric(fold_metrics, "test_bin_accuracy"),
         "bridge_val_metric": bridge.bridge_val_metric,
         "bridge_detail_values": json.dumps(bridge.detail_values),
         "potentially_redundant_with_metadata": int(bridge.redundant_flag),
@@ -1145,14 +1144,14 @@ def write_union_csv(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def print_top_configs(rows: list[dict[str, Any]], top_n: int) -> None:
-    ranked = sorted(rows, key=lambda row: safe_sort_value(row.get("mean_hotspot_auprc")), reverse=True)[:top_n]
-    print(f"\n=== Top {top_n} configs by mean_hotspot_auprc ===", flush=True)
+    ranked = sorted(rows, key=lambda row: safe_sort_value(row.get("val_hotspot_auprc_present_only")), reverse=True)[:top_n]
+    print(f"\n=== Top {top_n} configs by val_hotspot_auprc_present_only ===", flush=True)
     for idx, row in enumerate(ranked, start=1):
         print(
             f"{idx}. gene_type={row['gene_type']} K={row['K']} target={row['target_representation']} "
             f"bridge_features={row['bridge_feature_set']} fish_combo={row['fish_feature_combo']} "
-            f"hotspot_auprc={format_float(row['mean_hotspot_auprc'])} "
-            f"presence_auprc={format_float(row['mean_presence_auprc'])} "
+            f"val_hotspot_auprc={format_float(row['val_hotspot_auprc_present_only'])} "
+            f"val_presence_auprc={format_float(row['val_presence_auprc'])} "
             f"bridge_val={format_float(row['bridge_val_metric'])}",
             flush=True,
         )

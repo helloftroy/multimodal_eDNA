@@ -44,8 +44,14 @@ case "${DATASET}" in
     OUT_DIR="${OUT_DIR:-model_runs/granite_fish_embedding_exports/crcp}"
     BUNDLE_NAME="${BUNDLE_NAME:-crcp_granite_fish_embeddings_bundle.zip}"
     ;;
+  combined|all)
+    MANIFEST_CSV="${MANIFEST_CSV:-combined_top10_granite_manifest.csv}"
+    OUT_DIR="${OUT_DIR:-model_runs/granite_fish_embedding_exports/combined}"
+    BUNDLE_NAME="${BUNDLE_NAME:-combined_granite_fish_embeddings_bundle.zip}"
+    TARGET_COLUMNS_FILE="${TARGET_COLUMNS_FILE:-combined_top10_granite_targets.txt}"
+    ;;
   *)
-    echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp." >&2
+    echo "Unknown DATASET='${DATASET}'. Use one of: gf, fwc_fim, crcp, combined." >&2
     exit 2
     ;;
 esac
@@ -62,6 +68,7 @@ echo "Max PCs: ${MAX_PCS}"
 echo "Require tiles: ${REQUIRE_TILES}"
 echo "Extra metadata columns: ${EXTRA_METADATA_COLUMNS:-none}"
 echo "Target columns: ${TARGET_COLUMNS:-infer}"
+echo "Target columns file: ${TARGET_COLUMNS_FILE:-none}"
 echo "Local files only: ${LOCAL_FILES_ONLY}"
 echo "HF_HOME: ${HF_HOME}"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
@@ -86,7 +93,10 @@ if [ -n "${EXTRA_METADATA_COLUMNS}" ]; then
 fi
 
 TARGET_ARGS=()
-if [ -n "${TARGET_COLUMNS}" ]; then
+if [ -n "${TARGET_COLUMNS_FILE:-}" ] && [ -f "${TARGET_COLUMNS_FILE}" ]; then
+  mapfile -t TARGET_ARRAY < "${TARGET_COLUMNS_FILE}"
+  TARGET_ARGS=(--target-columns "${TARGET_ARRAY[@]}")
+elif [ -n "${TARGET_COLUMNS}" ]; then
   read -r -a TARGET_ARRAY <<< "${TARGET_COLUMNS}"
   TARGET_ARGS=(--target-columns "${TARGET_ARRAY[@]}")
 fi
