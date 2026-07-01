@@ -25,7 +25,22 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.metrics import accuracy_score, average_precision_score, f1_score, roc_auc_score
-from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.model_selection import train_test_split
+
+try:
+    from train_catboost_granite_two_step import (
+        CATBOOST_METADATA_FEATURES,
+        build_feature_matrix as build_catboost_feature_matrix,
+        fit_metadata_transform,
+        split_indices,
+    )
+except ModuleNotFoundError:
+    from fish.train_catboost_granite_two_step import (
+        CATBOOST_METADATA_FEATURES,
+        build_feature_matrix as build_catboost_feature_matrix,
+        fit_metadata_transform,
+        split_indices,
+    )
 
 
 REPO_DIR = Path(__file__).resolve().parents[1]
@@ -45,9 +60,9 @@ GENE_TYPES = ("16S", "18S")
 K_VALUES = (5, 10, 15, 20)
 TARGET_REPRESENTATIONS = ("soft_assign", "soft_probs", "full_loadings")
 BRIDGE_FEATURE_SETS = ("spatio_only", "spatio_granite")
-FISH_FEATURE_COMBOS = ("fish_granite_baseline", "edna_only", "spatio_plus_edna", "granite_plus_edna")
+FISH_FEATURE_COMBOS = ("fish_metadata_baseline", "fish_granite_baseline", "edna_only", "spatio_plus_edna", "granite_plus_edna")
 LEGACY_FISH_FEATURE_COMBOS = ("baseline",)
-BASELINE_FISH_COMBOS = {"fish_granite_baseline", "baseline"}
+BASELINE_FISH_COMBOS = {"fish_metadata_baseline", "fish_granite_baseline", "baseline"}
 EMBEDDING_DIM = 512
 GEAR_COLUMN = "gear"
 
@@ -99,6 +114,8 @@ def main() -> None:
     args = parse_args()
     if args.fish_target_report_csv is None:
         args.fish_target_report_csv = args.out_dir / "fish_target_report.csv"
+    if args.fish_split_report_csv is None:
+        args.fish_split_report_csv = args.out_dir / "fish_split_bin_prevalence.csv"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bridge_root = args.out_dir / "bridge_models"
     bridge_root.mkdir(parents=True, exist_ok=True)
@@ -109,9 +126,15 @@ def main() -> None:
         raise SystemExit("No fish target columns were found. Pass --fish-target-columns or --fish-target-columns-file.")
     target_report = fish_target_report(fish_df, target_columns, args)
     target_report.to_csv(args.fish_target_report_csv, index=False)
+    fish_rows = dataframe_to_rows(fish_df)
+    train_idx, val_idx, test_idx = split_indices(len(fish_rows), args.val_fraction, args.test_fraction, args.seed)
+    split_report = fish_split_bin_prevalence(fish_df, target_columns, train_idx, val_idx, test_idx, args.hotspot_quantile)
+    split_report.to_csv(args.fish_split_report_csv, index=False)
     print(f"Fish rows: {len(fish_df):,}", flush=True)
+    print(f"Fish split sizes: train={len(train_idx):,} validation={len(val_idx):,} test={len(test_idx):,}", flush=True)
     print(f"Fish targets ({len(target_columns)}): {', '.join(target_columns)}", flush=True)
     print(f"Fish target report: {args.fish_target_report_csv}", flush=True)
+    print(f"Fish split report: {args.fish_split_report_csv}", flush=True)
     if args.target_probe_only:
         print("Target probe only requested; exiting before eDNA bridge/fish model training.", flush=True)
         return
@@ -120,20 +143,24 @@ def main() -> None:
     grid = experiment_grid(args)
     result_rows: list[dict[str, Any]] = []
     baseline_combos = [combo for combo in fish_combos_for_args(args) if combo in BASELINE_FISH_COMBOS]
-    if baseline_combos:
-        print("Running fish Granite baseline once; it does not depend on eDNA bridge settings.", flush=True)
+    for baseline_combo in baseline_combos:
+        print(f"Running {baseline_combo} once; it does not depend on eDNA bridge settings.", flush=True)
         baseline_bridge = empty_bridge_artifacts()
         rows = run_fish_cv(
             cb=cb,
             fish_df=fish_df,
+            fish_rows=fish_rows,
             fish_embeddings=fish_embeddings,
             predicted_ecology=pd.DataFrame(index=fish_df.index),
             target_columns=target_columns,
+            train_idx=train_idx,
+            val_idx=val_idx,
+            test_idx=test_idx,
             gene_type="none",
             k=0,
             target_representation="none",
             bridge_feature_set="none",
-            fish_combo="fish_granite_baseline",
+            fish_combo=baseline_combo,
             bridge=baseline_bridge,
             args=args,
         )
@@ -184,9 +211,13 @@ def main() -> None:
             rows = run_fish_cv(
                 cb=cb,
                 fish_df=fish_df,
+                fish_rows=fish_rows,
                 fish_embeddings=fish_embeddings,
                 predicted_ecology=bridge.predicted_fish_ecology,
                 target_columns=target_columns,
+                train_idx=train_idx,
+                val_idx=val_idx,
+                test_idx=test_idx,
                 gene_type=gene_type,
                 k=k,
                 target_representation=target_representation,
@@ -537,9 +568,13 @@ def bridge_diagnostics(predicted_ecology: pd.DataFrame, fish_df: pd.DataFrame) -
 def run_fish_cv(
     cb,
     fish_df: pd.DataFrame,
+    fish_rows: list[dict[str, str]],
     fish_embeddings: np.ndarray | None,
     predicted_ecology: pd.DataFrame,
     target_columns: list[str],
+    train_idx: list[int],
+    val_idx: list[int],
+    test_idx: list[int],
     gene_type: str,
     k: int,
     target_representation: str,
@@ -548,7 +583,7 @@ def run_fish_cv(
     bridge: BridgeArtifacts,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    fish_features = build_fish_feature_combo(fish_df, fish_embeddings, predicted_ecology, fish_combo)
+    fish_features = build_fish_feature_combo(fish_rows, fish_embeddings, predicted_ecology, fish_combo, train_idx)
     fold_metrics = []
     for target in target_columns:
         y_counts = target_values(fish_df, target)
@@ -556,26 +591,27 @@ def run_fish_cv(
         if available.sum() < args.min_fish_rows:
             continue
         available_idx = np.flatnonzero(available)
-        presence = (y_counts[available_idx] > 0).astype(np.int32)
-        if len(np.unique(presence)) < 2 or min(np.bincount(presence)) < args.cv_folds:
+        available_set = set(int(idx) for idx in available_idx)
+        target_train_idx = [idx for idx in train_idx if idx in available_set]
+        target_val_idx = [idx for idx in val_idx if idx in available_set]
+        target_test_idx = [idx for idx in test_idx if idx in available_set]
+        if len(target_train_idx) == 0:
             continue
-        thresholds = np.zeros(len(available_idx), dtype=np.float32)
-        splitter = StratifiedKFold(n_splits=args.cv_folds, shuffle=True, random_state=args.seed)
-        for fold_idx, (train_pos, test_pos) in enumerate(splitter.split(available_idx, presence), start=1):
-            print(
-                f"Running: gene_type={gene_type} K={k} target={target_representation} "
-                f"bridge_features={bridge_feature_set} fish_combo={fish_combo} fold={fold_idx}/{args.cv_folds}",
-                flush=True,
-            )
-            train_idx = available_idx[train_pos]
-            test_idx = available_idx[test_pos]
-            threshold = hotspot_threshold(y_counts[train_idx], args.hotspot_quantile)
-            y_bins = abundance_bins(y_counts, threshold)
-            metrics = fit_evaluate_fish_fold(cb, fish_features, y_bins, train_idx, test_idx, args)
-            if metrics:
-                metrics["target"] = target
-                metrics["fold"] = fold_idx
-                fold_metrics.append(metrics)
+        threshold = hotspot_threshold(y_counts[np.asarray(target_train_idx, dtype=int)], args.hotspot_quantile)
+        y_bins = abundance_bins(y_counts, threshold)
+        train_labels = y_bins[np.asarray(target_train_idx, dtype=int)]
+        if len(np.unique(train_labels[train_labels >= 0])) < 2:
+            continue
+        print(
+            f"Running: gene_type={gene_type} K={k} target={target_representation} "
+            f"bridge_features={bridge_feature_set} fish_combo={fish_combo} target={target}",
+            flush=True,
+        )
+        metrics = fit_evaluate_fish_split(cb, fish_features, y_bins, target_train_idx, target_val_idx, target_test_idx, args)
+        if metrics:
+            metrics["target"] = target
+            metrics["hotspot_threshold"] = threshold
+            fold_metrics.append(metrics)
     return summarize_fish_experiment(
         gene_type,
         k,
@@ -589,25 +625,35 @@ def run_fish_cv(
 
 
 def build_fish_feature_combo(
-    fish_df: pd.DataFrame,
+    fish_rows: list[dict[str, str]],
     fish_embeddings: np.ndarray | None,
     predicted_ecology: pd.DataFrame,
     fish_combo: str,
+    train_idx: list[int],
 ) -> pd.DataFrame:
-    spatio = build_feature_frame(fish_df, None, "spatio_only", label="fish")
-    if fish_combo in BASELINE_FISH_COMBOS:
+    metadata = build_catboost_metadata_frame(fish_rows, train_idx)
+    if fish_combo == "fish_metadata_baseline":
+        return metadata
+    if fish_combo in {"fish_granite_baseline", "baseline"}:
         if fish_embeddings is None:
             raise SystemExit("fish_combo=fish_granite_baseline requires fish embeddings.")
-        return append_embeddings(spatio, fish_embeddings)
+        return append_embeddings(metadata, fish_embeddings)
     if fish_combo == "edna_only":
         return predicted_ecology.reset_index(drop=True)
     if fish_combo == "spatio_plus_edna":
-        return pd.concat([spatio.reset_index(drop=True), predicted_ecology.reset_index(drop=True)], axis=1)
+        return pd.concat([metadata.reset_index(drop=True), predicted_ecology.reset_index(drop=True)], axis=1)
     if fish_combo == "granite_plus_edna":
         if fish_embeddings is None:
             raise SystemExit("fish_combo=granite_plus_edna requires fish embeddings.")
-        return pd.concat([append_embeddings(spatio, fish_embeddings).reset_index(drop=True), predicted_ecology.reset_index(drop=True)], axis=1)
+        return pd.concat([append_embeddings(metadata, fish_embeddings).reset_index(drop=True), predicted_ecology.reset_index(drop=True)], axis=1)
     raise ValueError(fish_combo)
+
+
+def build_catboost_metadata_frame(fish_rows: list[dict[str, str]], train_idx: list[int]) -> pd.DataFrame:
+    transform = fit_metadata_transform(fish_rows, train_idx, list(CATBOOST_METADATA_FEATURES))
+    empty_embeddings = np.empty((len(fish_rows), 0), dtype=np.float32)
+    matrix, names = build_catboost_feature_matrix(fish_rows, empty_embeddings, transform)
+    return pd.DataFrame(matrix, columns=names)
 
 
 def append_embeddings(features: pd.DataFrame, embeddings: np.ndarray) -> pd.DataFrame:
@@ -615,10 +661,21 @@ def append_embeddings(features: pd.DataFrame, embeddings: np.ndarray) -> pd.Data
     return pd.concat([features.reset_index(drop=True), emb], axis=1)
 
 
-def fit_evaluate_fish_fold(cb, features: pd.DataFrame, y_bins: np.ndarray, train_idx: np.ndarray, test_idx: np.ndarray, args: argparse.Namespace) -> dict[str, float]:
+def fit_evaluate_fish_split(
+    cb,
+    features: pd.DataFrame,
+    y_bins: np.ndarray,
+    train_idx: list[int],
+    val_idx: list[int],
+    test_idx: list[int],
+    args: argparse.Namespace,
+) -> dict[str, float]:
     cat_features = cat_feature_names(features)
     feature_names = list(features.columns)
-    if len(np.unique(y_bins[train_idx])) < 2:
+    train_idx = [idx for idx in train_idx if y_bins[idx] >= 0]
+    val_idx = [idx for idx in val_idx if y_bins[idx] >= 0]
+    test_idx = [idx for idx in test_idx if y_bins[idx] >= 0]
+    if len(train_idx) == 0 or len(val_idx) == 0 or len(np.unique(y_bins[train_idx])) < 2:
         return {}
     model = cb.CatBoostClassifier(
         iterations=args.iterations,
@@ -633,11 +690,25 @@ def fit_evaluate_fish_fold(cb, features: pd.DataFrame, y_bins: np.ndarray, train
         allow_writing_files=False,
     )
     train_pool = cb.Pool(features.iloc[train_idx], label=y_bins[train_idx], cat_features=cat_features, feature_names=feature_names)
-    test_pool = cb.Pool(features.iloc[test_idx], label=y_bins[test_idx], cat_features=cat_features, feature_names=feature_names)
-    model.fit(train_pool, eval_set=test_pool, use_best_model=True)
-    probs = model.predict_proba(test_pool)
+    val_pool = cb.Pool(features.iloc[val_idx], label=y_bins[val_idx], cat_features=cat_features, feature_names=feature_names)
+    model.fit(train_pool, eval_set=val_pool, use_best_model=True)
+    metrics = prefixed_bin_metrics("val", evaluate_fish_indices(model, cb, features, feature_names, y_bins, val_idx))
+    metrics.update(prefixed_bin_metrics("test", evaluate_fish_indices(model, cb, features, feature_names, y_bins, test_idx)))
+    return metrics
+
+
+def evaluate_fish_indices(model, cb, features: pd.DataFrame, feature_names: list[str], y_bins: np.ndarray, indices: list[int]) -> dict[str, float]:
+    if not indices:
+        return {
+            "presence_auroc": math.nan,
+            "presence_auprc": math.nan,
+            "hotspot_auprc": math.nan,
+            "bin_accuracy": math.nan,
+        }
+    pool = cb.Pool(features.iloc[indices], label=y_bins[indices], cat_features=cat_feature_names(features), feature_names=feature_names)
+    probs = model.predict_proba(pool)
     probs = expand_probs(model.classes_, probs)
-    y = y_bins[test_idx].astype(np.int32)
+    y = y_bins[indices].astype(np.int32)
     pred = probs.argmax(axis=1)
     presence_true = (y > 0).astype(np.int32)
     hotspot_true = (y == 2).astype(np.int32)
@@ -651,6 +722,10 @@ def fit_evaluate_fish_fold(cb, features: pd.DataFrame, y_bins: np.ndarray, train
         "hotspot_auprc": binary_auprc(hotspot_true[present_mask], hotspot_given[present_mask]) if present_mask.any() else math.nan,
         "bin_accuracy": float(accuracy_score(y, pred)),
     }
+
+
+def prefixed_bin_metrics(prefix: str, metrics: dict[str, float]) -> dict[str, float]:
+    return {f"{prefix}_{key}": value for key, value in metrics.items()}
 
 
 def summarize_fish_experiment(
@@ -674,16 +749,25 @@ def summarize_fish_experiment(
         "fish_feature_description": describe_fish_features(fish_combo),
         "fish_requested_target_count": len(requested_targets),
         "fish_target_count": len(evaluated_targets),
-        "fish_fold_target_count": len(fold_metrics),
+        "fish_model_target_count": len(fold_metrics),
         "fish_evaluated_targets": ",".join(evaluated_targets),
-        "mean_presence_auroc": mean_metric(fold_metrics, "presence_auroc"),
-        "std_presence_auroc": std_metric(fold_metrics, "presence_auroc"),
-        "mean_presence_auprc": mean_metric(fold_metrics, "presence_auprc"),
-        "std_presence_auprc": std_metric(fold_metrics, "presence_auprc"),
-        "mean_hotspot_auprc": mean_metric(fold_metrics, "hotspot_auprc"),
-        "std_hotspot_auprc": std_metric(fold_metrics, "hotspot_auprc"),
-        "mean_bin_accuracy": mean_metric(fold_metrics, "bin_accuracy"),
-        "std_bin_accuracy": std_metric(fold_metrics, "bin_accuracy"),
+        "fish_fold_target_count": len(fold_metrics),
+        "mean_presence_auroc": mean_metric(fold_metrics, "val_presence_auroc"),
+        "std_presence_auroc": std_metric(fold_metrics, "val_presence_auroc"),
+        "mean_presence_auprc": mean_metric(fold_metrics, "val_presence_auprc"),
+        "std_presence_auprc": std_metric(fold_metrics, "val_presence_auprc"),
+        "mean_hotspot_auprc": mean_metric(fold_metrics, "val_hotspot_auprc"),
+        "std_hotspot_auprc": std_metric(fold_metrics, "val_hotspot_auprc"),
+        "mean_bin_accuracy": mean_metric(fold_metrics, "val_bin_accuracy"),
+        "std_bin_accuracy": std_metric(fold_metrics, "val_bin_accuracy"),
+        "val_presence_auroc": mean_metric(fold_metrics, "val_presence_auroc"),
+        "val_presence_auprc": mean_metric(fold_metrics, "val_presence_auprc"),
+        "val_hotspot_auprc_present_only": mean_metric(fold_metrics, "val_hotspot_auprc"),
+        "val_bin_accuracy": mean_metric(fold_metrics, "val_bin_accuracy"),
+        "test_presence_auroc": mean_metric(fold_metrics, "test_presence_auroc"),
+        "test_presence_auprc": mean_metric(fold_metrics, "test_presence_auprc"),
+        "test_hotspot_auprc_present_only": mean_metric(fold_metrics, "test_hotspot_auprc"),
+        "test_bin_accuracy": mean_metric(fold_metrics, "test_bin_accuracy"),
         "bridge_val_metric": bridge.bridge_val_metric,
         "bridge_detail_values": json.dumps(bridge.detail_values),
         "potentially_redundant_with_metadata": int(bridge.redundant_flag),
@@ -702,14 +786,16 @@ def describe_bridge_features(bridge_feature_set: str) -> str:
 
 
 def describe_fish_features(fish_combo: str) -> str:
-    if fish_combo in BASELINE_FISH_COMBOS:
-        return "fish metadata plus fish Granite embeddings"
+    if fish_combo == "fish_metadata_baseline":
+        return "CatBoost metadata preset only"
+    if fish_combo in {"fish_granite_baseline", "baseline"}:
+        return "CatBoost metadata preset plus fish Granite embeddings"
     if fish_combo == "edna_only":
         return "predicted eDNA/NMF features only"
     if fish_combo == "spatio_plus_edna":
-        return "fish metadata plus predicted eDNA/NMF features"
+        return "CatBoost metadata preset plus predicted eDNA/NMF features"
     if fish_combo == "granite_plus_edna":
-        return "fish metadata plus fish Granite embeddings plus predicted eDNA/NMF features"
+        return "CatBoost metadata preset plus fish Granite embeddings plus predicted eDNA/NMF features"
     return fish_combo
 
 
@@ -798,6 +884,40 @@ def fish_target_report(fish_df: pd.DataFrame, selected_targets: list[str], args:
     return pd.DataFrame(rows).sort_values(["selected", "usable_for_cv", "positive_count"], ascending=[False, False, False])
 
 
+def fish_split_bin_prevalence(
+    fish_df: pd.DataFrame,
+    target_columns: list[str],
+    train_idx: list[int],
+    val_idx: list[int],
+    test_idx: list[int],
+    hotspot_quantile: float,
+) -> pd.DataFrame:
+    rows = []
+    for target in target_columns:
+        counts = target_values(fish_df, target)
+        threshold = hotspot_threshold(counts[np.asarray(train_idx, dtype=int)], hotspot_quantile)
+        bins = abundance_bins(counts, threshold)
+        for split, indices in (("train", train_idx), ("validation", val_idx), ("test", test_idx)):
+            idx = np.asarray([i for i in indices if bins[i] >= 0], dtype=int)
+            split_bins = bins[idx] if len(idx) else np.array([], dtype=np.int32)
+            present = split_bins > 0
+            rows.append(
+                {
+                    "split": split,
+                    "target": target,
+                    "display_target": display_target_name(target),
+                    "n": int(len(split_bins)),
+                    "zero_n": int((split_bins == 0).sum()),
+                    "present_n": int(present.sum()),
+                    "hotspot_n": int((split_bins == 2).sum()),
+                    "presence_prevalence": float(present.mean()) if len(split_bins) else math.nan,
+                    "hotspot_prevalence": float((split_bins == 2).mean()) if len(split_bins) else math.nan,
+                    "hotspot_threshold": threshold,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def fish_target_stats(series: pd.Series) -> dict[str, int]:
     values = pd.to_numeric(series, errors="coerce")
     finite = values.notna()
@@ -814,6 +934,19 @@ def display_target_name(target: str) -> str:
     if target.startswith("target_"):
         return target.removeprefix("target_")
     return target
+
+
+def dataframe_to_rows(df: pd.DataFrame) -> list[dict[str, str]]:
+    out = []
+    for record in df.to_dict(orient="records"):
+        row = {}
+        for key, value in record.items():
+            if pd.isna(value):
+                row[key] = ""
+            else:
+                row[key] = str(value)
+        out.append(row)
+    return out
 
 
 def target_values(fish_df: pd.DataFrame, target: str) -> np.ndarray:
@@ -983,9 +1116,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bridge-feature-sets", nargs="+", choices=BRIDGE_FEATURE_SETS, default=list(BRIDGE_FEATURE_SETS))
     parser.add_argument("--fish-feature-combos", nargs="+", choices=FISH_FEATURE_COMBOS + LEGACY_FISH_FEATURE_COMBOS, default=list(FISH_FEATURE_COMBOS))
     parser.add_argument("--fish-target-report-csv", type=Path)
+    parser.add_argument("--fish-split-report-csv", type=Path)
     parser.add_argument("--target-probe-only", action="store_true", help="Resolve fish targets, write the target report, and exit before model training.")
     parser.add_argument("--dry_run", action="store_true", help="Run only 16S K=10 soft_probs spatio_granite.")
     parser.add_argument("--cv-folds", type=int, default=5)
+    parser.add_argument("--val-fraction", type=float, default=0.2)
+    parser.add_argument("--test-fraction", type=float, default=0.2)
     parser.add_argument("--bridge-val-fraction", type=float, default=0.2)
     parser.add_argument("--hotspot-quantile", type=float, default=0.75)
     parser.add_argument("--iterations", type=int, default=500)
