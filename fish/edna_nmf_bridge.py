@@ -104,7 +104,11 @@ NON_SPECIES_TARGET_NAMES = {
 class BridgeArtifacts:
     model_dir: Path
     bridge_val_metric: float
+    bridge_metric_name: str
     detail_values: list[float]
+    detail_names: list[str]
+    train_n: int
+    val_n: int
     predicted_fish_ecology: pd.DataFrame
     redundant_flag: bool
     redundant_components: list[str]
@@ -116,6 +120,8 @@ def main() -> None:
         args.fish_target_report_csv = args.out_dir / "fish_target_report.csv"
     if args.fish_split_report_csv is None:
         args.fish_split_report_csv = args.out_dir / "fish_split_bin_prevalence.csv"
+    if args.bridge_summary_csv is None:
+        args.bridge_summary_csv = args.out_dir / "edna_nmf_bridge_quality_summary.csv"
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bridge_root = args.out_dir / "bridge_models"
     bridge_root.mkdir(parents=True, exist_ok=True)
@@ -142,6 +148,7 @@ def main() -> None:
     cb = import_catboost()
     grid = experiment_grid(args)
     result_rows: list[dict[str, Any]] = []
+    bridge_summary_rows: list[dict[str, Any]] = []
     baseline_combos = [combo for combo in fish_combos_for_args(args) if combo in BASELINE_FISH_COMBOS]
     for baseline_combo in baseline_combos:
         print(f"Running {baseline_combo} once; it does not depend on eDNA bridge settings.", flush=True)
@@ -197,13 +204,28 @@ def main() -> None:
         bridge = BridgeArtifacts(
             model_dir=bridge.model_dir,
             bridge_val_metric=bridge.bridge_val_metric,
+            bridge_metric_name=bridge.bridge_metric_name,
             detail_values=bridge.detail_values,
+            detail_names=bridge.detail_names,
+            train_n=bridge.train_n,
+            val_n=bridge.val_n,
             predicted_fish_ecology=predicted_ecology,
             redundant_flag=diagnostics["redundant_flag"],
             redundant_components=diagnostics["redundant_components"],
         )
         diagnostics["correlations"].to_csv(bridge_dir / "fish_predicted_ecology_spearman.csv", index=False)
         predicted_ecology.to_csv(bridge_dir / "fish_predicted_ecosystem_features.csv", index=False)
+        bridge_summary_rows.append(
+            bridge_summary_row(
+                gene_type=gene_type,
+                k=k,
+                target_representation=target_representation,
+                bridge_feature_set=bridge_feature_set,
+                bridge_features=bridge_features,
+                bridge=bridge,
+            )
+        )
+        write_union_csv(args.bridge_summary_csv, bridge_summary_rows)
 
         for fish_combo in fish_combos_for_args(args):
             if fish_combo in BASELINE_FISH_COMBOS:
@@ -230,8 +252,10 @@ def main() -> None:
             write_results(args.results_csv, result_rows)
 
     write_results(args.results_csv, result_rows)
+    write_union_csv(args.bridge_summary_csv, bridge_summary_rows)
     print_top_configs(result_rows, args.top_n)
     print(f"\nWrote results: {args.results_csv}", flush=True)
+    print(f"Wrote bridge quality summary: {args.bridge_summary_csv}", flush=True)
 
 
 def experiment_grid(args: argparse.Namespace) -> list[tuple[str, int, str, str]]:
@@ -259,7 +283,11 @@ def empty_bridge_artifacts() -> BridgeArtifacts:
     return BridgeArtifacts(
         model_dir=Path("."),
         bridge_val_metric=math.nan,
+        bridge_metric_name="none",
         detail_values=[],
+        detail_names=[],
+        train_n=0,
+        val_n=0,
         predicted_fish_ecology=pd.DataFrame(),
         redundant_flag=False,
         redundant_components=[],
@@ -487,7 +515,18 @@ def train_bridge_models(
         model.save_model(model_dir / "soft_assign_multiclass.cbm")
         write_json(model_dir / "bridge_metrics.json", {"macro_f1": metric, "per_class_f1": per_class, "classes": classes})
         write_feature_names(model_dir / "feature_names.txt", feature_names)
-        return BridgeArtifacts(model_dir, metric, per_class, pd.DataFrame(), False, [])
+        return BridgeArtifacts(
+            model_dir=model_dir,
+            bridge_val_metric=metric,
+            bridge_metric_name="macro_f1",
+            detail_values=per_class,
+            detail_names=[f"class_{cls}_f1" for cls in classes],
+            train_n=int(len(train_idx)),
+            val_n=int(len(val_idx)),
+            predicted_fish_ecology=pd.DataFrame(),
+            redundant_flag=False,
+            redundant_components=[],
+        )
 
     train_idx, val_idx = random_train_val_indices(len(features), args.seed, args.bridge_val_fraction)
     r2_values = []
@@ -514,7 +553,18 @@ def train_bridge_models(
     metric = float(np.nanmean(r2_values))
     write_json(model_dir / "bridge_metrics.json", {"mean_r2": metric, "per_component_r2": r2_values})
     write_feature_names(model_dir / "feature_names.txt", feature_names)
-    return BridgeArtifacts(model_dir, metric, r2_values, pd.DataFrame(), False, [])
+    return BridgeArtifacts(
+        model_dir=model_dir,
+        bridge_val_metric=metric,
+        bridge_metric_name="mean_component_r2",
+        detail_values=r2_values,
+        detail_names=[f"NMF{idx + 1}_r2" for idx in range(len(r2_values))],
+        train_n=int(len(train_idx)),
+        val_n=int(len(val_idx)),
+        predicted_fish_ecology=pd.DataFrame(),
+        redundant_flag=False,
+        redundant_components=[],
+    )
 
 
 def predict_bridge_on_fish(cb, model_dir: Path, fish_features: pd.DataFrame, target_representation: str, k: int) -> pd.DataFrame:
@@ -773,6 +823,40 @@ def summarize_fish_experiment(
         "potentially_redundant_with_metadata": int(bridge.redundant_flag),
         "redundant_components": ",".join(bridge.redundant_components),
     }
+
+
+def bridge_summary_row(
+    gene_type: str,
+    k: int,
+    target_representation: str,
+    bridge_feature_set: str,
+    bridge_features: pd.DataFrame,
+    bridge: BridgeArtifacts,
+) -> dict[str, Any]:
+    finite_details = [float(value) for value in bridge.detail_values if math.isfinite(float(value))]
+    row: dict[str, Any] = {
+        "gene_type": gene_type,
+        "K": k,
+        "target_representation": target_representation,
+        "bridge_feature_set": bridge_feature_set,
+        "bridge_feature_description": describe_bridge_features(bridge_feature_set),
+        "bridge_metric_name": bridge.bridge_metric_name,
+        "bridge_val_metric": bridge.bridge_val_metric,
+        "bridge_train_n": bridge.train_n,
+        "bridge_val_n": bridge.val_n,
+        "bridge_feature_count": int(bridge_features.shape[1]),
+        "bridge_detail_mean": float(np.mean(finite_details)) if finite_details else math.nan,
+        "bridge_detail_std": float(np.std(finite_details, ddof=1)) if len(finite_details) > 1 else math.nan,
+        "bridge_detail_min": float(np.min(finite_details)) if finite_details else math.nan,
+        "bridge_detail_max": float(np.max(finite_details)) if finite_details else math.nan,
+        "bridge_detail_values": json.dumps(bridge.detail_values),
+        "potentially_redundant_with_metadata": int(bridge.redundant_flag),
+        "redundant_components": ",".join(bridge.redundant_components),
+        "model_dir": str(bridge.model_dir),
+    }
+    for name, value in zip(bridge.detail_names, bridge.detail_values):
+        row[name] = value
+    return row
 
 
 def describe_bridge_features(bridge_feature_set: str) -> str:
@@ -1043,6 +1127,23 @@ def write_results(path: Path, rows: list[dict[str, Any]]) -> None:
         writer.writerows(rows)
 
 
+def write_union_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = []
+    seen = set()
+    for row in rows:
+        for key in row:
+            if key not in seen:
+                seen.add(key)
+                fieldnames.append(key)
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def print_top_configs(rows: list[dict[str, Any]], top_n: int) -> None:
     ranked = sorted(rows, key=lambda row: safe_sort_value(row.get("mean_hotspot_auprc")), reverse=True)[:top_n]
     print(f"\n=== Top {top_n} configs by mean_hotspot_auprc ===", flush=True)
@@ -1110,6 +1211,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--nmf-dir", type=Path, default=NMF_DIR)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--results-csv", type=Path, default=DEFAULT_OUT_DIR / "edna_nmf_bridge_results.csv")
+    parser.add_argument("--bridge-summary-csv", type=Path)
     parser.add_argument("--gene-types", nargs="+", choices=GENE_TYPES, default=list(GENE_TYPES))
     parser.add_argument("--k-values", nargs="+", type=int, default=list(K_VALUES))
     parser.add_argument("--target-representations", nargs="+", choices=TARGET_REPRESENTATIONS, default=list(TARGET_REPRESENTATIONS))
