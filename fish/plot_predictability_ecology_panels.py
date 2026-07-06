@@ -219,12 +219,12 @@ def prepare_run_dataframe(run_df: pd.DataFrame, ecology: pd.DataFrame, split: st
 
 def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
     y_col = f"{split}_hotspot_auprc_present_only"
-    fig_height = max(6.8, 3.0 + 0.24 * len(df))
+    fig_height = max(8.6, 4.2 + 0.24 * len(df))
     fig, axes = plt.subplots(
         2,
         1,
         figsize=(8.8, fig_height),
-        gridspec_kw={"height_ratios": [1.0, max(1.2, 0.09 * len(df))], "hspace": 0.22},
+        gridspec_kw={"height_ratios": [2.0, max(1.25, 0.09 * len(df))], "hspace": 0.24},
         constrained_layout=True,
     )
     plot_scatter(axes[0], df, y_col)
@@ -257,6 +257,7 @@ def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
     ax.set_ylabel("Hotspot AUPRC")
     set_padded_limits(ax, df["prevalence"], axis="x", pad=0.05)
     set_padded_limits(ax, df[y_col], axis="y", pad=0.05)
+    ax.set_box_aspect(1.0)
     ax.grid(True, color="#d8d8d8", linewidth=0.5, alpha=0.8)
     add_size_legend(ax, counts, count_min, count_max)
 
