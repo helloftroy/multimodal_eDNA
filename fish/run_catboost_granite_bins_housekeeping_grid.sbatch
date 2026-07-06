@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=cb_granite_grid
+#SBATCH --account=191001-364393
 #SBATCH --partition=gpu-a100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -39,6 +40,7 @@ case "${DATASET}" in
     ;;
 esac
 SEED="${SEED:-7}"
+RUN_ONLY="${RUN_ONLY:-}"
 INCLUDE_ECOLOGY_CASES="${INCLUDE_ECOLOGY_CASES:-auto}"
 if [ -n "${CHECKPOINT_TAG}" ]; then
   EMBEDDING_CACHE_DIR="${EMBEDDING_CACHE_DIR:-${BASE_OUT_DIR}/embedding_cache_${CHECKPOINT_TAG}}"
@@ -63,6 +65,36 @@ echo "run_name,feature_mode,metadata_preset,include_ecology,manifest_csv,out_dir
 echo "Backbone checkpoint: ${BACKBONE_CHECKPOINT:-base Granite}"
 echo "Checkpoint tag: ${CHECKPOINT_TAG:-base}"
 echo "Embedding cache dir: ${EMBEDDING_CACHE_DIR}"
+echo "Run only: ${RUN_ONLY:-all cases}"
+
+should_run_case() {
+  local run_name="$1"
+  if [ -z "${RUN_ONLY}" ]; then
+    return 0
+  fi
+  local requested
+  for requested in ${RUN_ONLY}; do
+    if [ "${requested}" = "${run_name}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_only_needs_embeddings() {
+  if [ -z "${RUN_ONLY}" ]; then
+    return 0
+  fi
+  local requested
+  for requested in ${RUN_ONLY}; do
+    case "${requested}" in
+      *satellite*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
 
 prepare_embeddings() {
   local label="$1"
@@ -127,6 +159,11 @@ run_case() {
     fi
   fi
 
+  if ! should_run_case "${run_name}"; then
+    echo "Skipping ${run_name}; RUN_ONLY=${RUN_ONLY}"
+    return
+  fi
+
   echo ""
   echo "######## CATBOOST_GRANITE_GRID_BEGIN ${run_name} ########"
   echo "feature_mode=${feature_mode}"
@@ -156,19 +193,24 @@ run_case() {
   echo "######## CATBOOST_GRANITE_GRID_END ${run_name} ########"
 }
 
-prepare_embeddings "plain" "${PLAIN_MANIFEST}" "${PLAIN_EMBEDDINGS_NPY}"
-if [ "${INCLUDE_ECOLOGY_CASES}" = "1" ]; then
+if run_only_needs_embeddings; then
+  prepare_embeddings "plain" "${PLAIN_MANIFEST}" "${PLAIN_EMBEDDINGS_NPY}"
+elif [ -n "${RUN_ONLY}" ]; then
+  echo "Skipping embedding preparation because RUN_ONLY contains no satellite/all cases."
+fi
+if [ "${INCLUDE_ECOLOGY_CASES}" = "1" ] && run_only_needs_embeddings; then
   prepare_embeddings "ecology" "${ECOLOGY_MANIFEST}" "${ECOLOGY_EMBEDDINGS_NPY}"
 fi
 
 run_case "01_satellite_only_no_ecology" "satellite" "none" "0" "${PLAIN_MANIFEST}"
-run_case "03_metadata_only_catboost_no_ecology" "metadata" "catboost" "0" "${PLAIN_MANIFEST}"
+run_case "03_metadata_only_granite_no_ecology" "metadata" "granite" "0" "${PLAIN_MANIFEST}"
+run_case "04_metadata_only_catboost_no_ecology" "metadata" "catboost" "0" "${PLAIN_MANIFEST}"
 run_case "05_satellite_plus_catboost_metadata_no_ecology" "all" "catboost" "0" "${PLAIN_MANIFEST}"
 if [ "${INCLUDE_ECOLOGY_CASES}" = "1" ]; then
   run_case "02_satellite_plus_ecology_no_metadata" "satellite" "none" "1" "${ECOLOGY_MANIFEST}"
-  run_case "04_metadata_only_catboost_plus_ecology" "metadata" "catboost" "1" "${ECOLOGY_MANIFEST}"
-  run_case "06_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
-  run_case "07_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
+  run_case "06_metadata_only_catboost_plus_ecology" "metadata" "catboost" "1" "${ECOLOGY_MANIFEST}"
+  run_case "07_satellite_plus_catboost_metadata_plus_ecology" "all" "catboost" "1" "${ECOLOGY_MANIFEST}"
+  run_case "08_ecology_only" "metadata" "none" "1" "${ECOLOGY_MANIFEST}"
 else
   echo "Skipped ecology cases because INCLUDE_ECOLOGY_CASES=${INCLUDE_ECOLOGY_CASES}."
 fi

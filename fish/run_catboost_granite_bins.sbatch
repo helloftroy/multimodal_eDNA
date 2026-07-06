@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=cb_granite_bins
+#SBATCH --account=191001-364393
 #SBATCH --partition=gpu-a100
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
