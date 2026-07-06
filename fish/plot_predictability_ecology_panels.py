@@ -72,12 +72,8 @@ def main() -> None:
             print(f"Skipping {run_name}; no plottable species metrics.")
             continue
         stem = args.out_dir / f"{run_name}_predictability_ecology"
-        plot_run(merged, run_name, args.metric_split, stem)
-        csv_path = stem.with_suffix(".csv")
-        merged.to_csv(csv_path, index=False)
-        written.append(csv_path)
-        for ext in [".png", ".pdf", ".svg"]:
-            written.append(stem.with_suffix(ext))
+        png_path = plot_run(merged, run_name, args.metric_split, stem)
+        written.append(png_path)
 
     if not written:
         raise SystemExit(
@@ -221,22 +217,23 @@ def prepare_run_dataframe(run_df: pd.DataFrame, ecology: pd.DataFrame, split: st
     return out
 
 
-def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> None:
+def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
     y_col = f"{split}_hotspot_auprc_present_only"
-    fig_height = max(4.8, 0.34 * len(df) + 1.6)
+    fig_height = max(6.8, 3.0 + 0.24 * len(df))
     fig, axes = plt.subplots(
-        1,
         2,
-        figsize=(11.8, fig_height),
-        gridspec_kw={"width_ratios": [1.0, 1.35], "wspace": 0.28},
+        1,
+        figsize=(8.8, fig_height),
+        gridspec_kw={"height_ratios": [1.0, max(1.2, 0.09 * len(df))], "hspace": 0.22},
         constrained_layout=True,
     )
     plot_scatter(axes[0], df, y_col)
     plot_metric_bars(axes[1], df, split)
     fig.suptitle(run_name.replace("_", " "), y=1.02, fontsize=11)
-    for ext in [".png", ".pdf", ".svg"]:
-        fig.savefig(stem.with_suffix(ext), bbox_inches="tight")
+    png_path = stem.with_suffix(".png")
+    fig.savefig(png_path, bbox_inches="tight")
     plt.close(fig)
+    return png_path
 
 
 def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
