@@ -258,8 +258,8 @@ def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
         ax.annotate(row["species_label"], (row["prevalence"], row[y_col]), xytext=(3, 2), textcoords="offset points", fontsize=6.5)
     ax.set_xlabel("Observed prevalence")
     ax.set_ylabel("Hotspot AUPRC")
-    ax.set_xlim(0.10, 0.45)
-    ax.set_ylim(0.30, 0.70)
+    set_padded_limits(ax, df["prevalence"], axis="x", pad=0.05)
+    set_padded_limits(ax, df[y_col], axis="y", pad=0.05)
     ax.grid(True, color="#d8d8d8", linewidth=0.5, alpha=0.8)
     add_size_legend(ax, counts, count_min, count_max)
 
@@ -290,6 +290,24 @@ def scale_sizes(values: pd.Series, vmin: float, vmax: float) -> np.ndarray:
         return np.full(len(values), 70.0)
     scaled = (values.fillna(vmin) - vmin) / (vmax - vmin)
     return 35.0 + 155.0 * np.sqrt(np.clip(scaled, 0, 1))
+
+
+def set_padded_limits(ax: plt.Axes, values: pd.Series, axis: str, pad: float) -> None:
+    finite = pd.to_numeric(values, errors="coerce")
+    finite = finite[np.isfinite(finite)]
+    if finite.empty:
+        limits = (0.0, 1.0)
+    else:
+        lo = float(finite.min()) - pad
+        hi = float(finite.max()) + pad
+        if lo == hi:
+            lo -= pad
+            hi += pad
+        limits = (max(0.0, lo), min(1.0, hi))
+    if axis == "x":
+        ax.set_xlim(*limits)
+    else:
+        ax.set_ylim(*limits)
 
 
 def add_size_legend(ax: plt.Axes, counts: pd.Series, count_min: float, count_max: float) -> None:
