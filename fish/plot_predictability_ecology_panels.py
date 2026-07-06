@@ -189,7 +189,7 @@ def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> None:
     fig, axes = plt.subplots(
         1,
         2,
-        figsize=(11.0, fig_height),
+        figsize=(11.8, fig_height),
         gridspec_kw={"width_ratios": [1.0, 1.35], "wspace": 0.28},
         constrained_layout=True,
     )
@@ -220,8 +220,8 @@ def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
         ax.annotate(row["species_label"], (row["prevalence"], row[y_col]), xytext=(3, 2), textcoords="offset points", fontsize=6.5)
     ax.set_xlabel("Observed prevalence")
     ax.set_ylabel("Hotspot AUPRC")
-    ax.set_xlim(left=0)
-    ax.set_ylim(0, 1.02)
+    ax.set_xlim(0.10, 0.45)
+    ax.set_ylim(0.30, 0.70)
     ax.grid(True, color="#d8d8d8", linewidth=0.5, alpha=0.8)
     add_size_legend(ax, counts, count_min, count_max)
 
@@ -241,7 +241,7 @@ def plot_metric_bars(ax: plt.Axes, df: pd.DataFrame, split: str) -> None:
     ax.set_xlabel(f"{split.capitalize()} metric value")
     ax.set_xlim(0, 1.02)
     ax.grid(True, axis="x", color="#d8d8d8", linewidth=0.5, alpha=0.8)
-    ax.legend(loc="lower right", frameon=False)
+    ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False)
     ax.tick_params(axis="y", length=0)
     for spine in ["top", "right", "left"]:
         ax.spines[spine].set_visible(False)
