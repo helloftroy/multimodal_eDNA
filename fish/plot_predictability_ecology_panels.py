@@ -258,12 +258,12 @@ def add_size_legend(ax: plt.Axes, counts: pd.Series, count_min: float, count_max
     finite = counts[np.isfinite(counts)]
     if finite.empty:
         return
-    vals = sorted(set(float(np.nanpercentile(finite, q)) for q in [25, 60, 95]))
+    vals = sorted(set(float(round(np.nanpercentile(finite, q))) for q in [25, 60, 95]))
     handles = [
         ax.scatter([], [], s=scale_sizes(pd.Series([value]), count_min, count_max)[0], color="#4c78a8", alpha=0.55, edgecolor="white")
         for value in vals
     ]
-    labels = [f"{value:g}" for value in vals]
+    labels = [f"{int(value):d}" for value in vals]
     ax.legend(handles, labels, title="Max count", loc="upper left", frameon=False, fontsize=6.5, title_fontsize=7)
 
 
