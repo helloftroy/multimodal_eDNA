@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import tempfile
+import zipfile
 from pathlib import Path
 
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
@@ -21,8 +23,10 @@ DEFAULT_GRID_DIR = REPO / "fish" / "model_runs" / "catboost_granite_gf_housekeep
 DEFAULT_MANIFEST = REPO / "fish" / "gf_maxn_top10_granite_manifest.csv"
 DEFAULT_OUT_DIR = REPO / "fish" / "visuals" / "predictability_ecology"
 DEFAULT_RUN_NAMES = [
+    "01_satellite_only_no_ecology",
     "03_metadata_only_granite_no_ecology",
     "04_metadata_only_catboost_no_ecology",
+    "05_satellite_plus_catboost_metadata_no_ecology",
 ]
 METRIC_SPECS = [
     ("presence_auroc", "Presence AUROC", "#386cb0"),
@@ -54,8 +58,9 @@ def main() -> None:
     set_style()
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    target_summary = load_target_summary(args.grid_dir)
-    ecology = load_species_ecology(args.manifest_csv)
+    with artifact_context(args) as context:
+        target_summary = load_target_summary(context.grid_dir)
+        ecology = load_species_ecology(context.manifest_csv)
     written = []
     for run_name in args.run_names:
         run_df = target_summary[target_summary["run_name"] == run_name].copy()
@@ -88,11 +93,44 @@ def main() -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grid-dir", type=Path, default=DEFAULT_GRID_DIR)
+    parser.add_argument("--artifact-zip", type=Path, help="Optional export zip from run_export_gf_04_prediction_map_artifacts.sbatch.")
     parser.add_argument("--manifest-csv", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--run-names", nargs="+", default=DEFAULT_RUN_NAMES)
     parser.add_argument("--metric-split", choices=["test", "val"], default="test")
     return parser.parse_args()
+
+
+class artifact_context:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.tmp: tempfile.TemporaryDirectory[str] | None = None
+        self.grid_dir = args.grid_dir
+        self.manifest_csv = args.manifest_csv
+
+    def __enter__(self) -> "artifact_context":
+        summary_path = self.grid_dir / "catboost_granite_housekeeping_target_summary.csv"
+        if self.args.artifact_zip is None:
+            return self
+        if not self.args.artifact_zip.exists():
+            raise SystemExit(f"Missing artifact zip: {self.args.artifact_zip}")
+        self.tmp = tempfile.TemporaryDirectory()
+        with zipfile.ZipFile(self.args.artifact_zip) as zf:
+            zf.extractall(self.tmp.name)
+        root = Path(self.tmp.name)
+        inputs = root / "inputs"
+        extracted_summary = inputs / "catboost_granite_housekeeping_target_summary.csv"
+        if not extracted_summary.exists():
+            raise SystemExit(f"Artifact zip did not contain inputs/catboost_granite_housekeeping_target_summary.csv: {self.args.artifact_zip}")
+        self.grid_dir = inputs
+        manifests = sorted(inputs.glob("*manifest*.csv"))
+        if manifests:
+            self.manifest_csv = manifests[0]
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.tmp is not None:
+            self.tmp.cleanup()
 
 
 def set_style() -> None:
@@ -268,6 +306,9 @@ def add_size_legend(ax: plt.Axes, counts: pd.Series, count_min: float, count_max
 
 
 def format_species_label(name: str) -> str:
+    if "__" in name:
+        dataset, species = name.split("__", 1)
+        return f"{dataset}: {species.replace('_', ' ')}"
     return name.replace("_", " ")
 
 

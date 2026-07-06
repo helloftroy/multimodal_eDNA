@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate seasonal GF prediction maps from the 04 metadata-only CatBoost model."""
+"""Generate seasonal fish prediction maps from a metadata-only CatBoost model."""
 
 from __future__ import annotations
 
@@ -53,15 +53,20 @@ def main() -> None:
         targets = resolve_targets(args, config, run_dir)
         cb = import_catboost()
         manifest = pd.read_csv(args.manifest_csv)
-        grid = build_prediction_grid(args, config, manifest)
-        feature_matrix = build_feature_matrix(grid, config)
-        metadata = write_grid_metadata(args.out_dir / "gf_04_prediction_grid_metadata.csv", grid)
+        grid_cache: dict[str, tuple[pd.DataFrame, np.ndarray, pd.DataFrame]] = {}
 
         for target in targets:
             model_path = run_dir / target / f"{target}_bin_classifier.cbm"
             if not model_path.exists():
                 print(f"Skipping {target}; missing model {model_path}")
                 continue
+            source_dataset = source_dataset_for_target(target, config)
+            if source_dataset not in grid_cache:
+                grid = build_prediction_grid(args, config, manifest, source_dataset)
+                feature_matrix = build_feature_matrix(grid, config)
+                metadata = write_grid_metadata(args.out_dir / f"{source_dataset}_prediction_grid_metadata.csv", grid)
+                grid_cache[source_dataset] = (grid, feature_matrix, metadata)
+            _grid, feature_matrix, metadata = grid_cache[source_dataset]
             model = cb.CatBoostClassifier()
             model.load_model(model_path)
             probs = expand_probs(model.classes_, model.predict_proba(feature_matrix))
@@ -70,9 +75,10 @@ def main() -> None:
             pred["prob_presence"] = 1.0 - probs[:, 0]
             pred["prob_hotspot"] = probs[:, 2]
             pred["prob_hotspot_given_present"] = probs[:, 2] / np.clip(pred["prob_presence"], 1e-8, None)
-            pred_path = args.out_dir / f"{target}_seasonal_grid_predictions.csv"
+            pred["source_dataset"] = source_dataset
+            pred_path = args.out_dir / f"{safe_stem(target)}_seasonal_grid_predictions.csv"
             pred.to_csv(pred_path, index=False)
-            plot_target_maps(pred, target, args.out_dir / f"{target}_seasonal_presence_hotspot_maps")
+            plot_target_maps(pred, target, args.out_dir / f"{safe_stem(target)}_seasonal_presence_hotspot_maps")
 
     print(f"Wrote maps and prediction grids to: {args.out_dir}")
 
@@ -166,8 +172,8 @@ def import_catboost():
         raise SystemExit("catboost is required locally to generate prediction maps.") from exc
 
 
-def build_prediction_grid(args: argparse.Namespace, config: dict[str, Any], manifest: pd.DataFrame) -> pd.DataFrame:
-    lon_min, lon_max, lat_min, lat_max = resolve_bbox(args, manifest)
+def build_prediction_grid(args: argparse.Namespace, config: dict[str, Any], manifest: pd.DataFrame, source_dataset: str) -> pd.DataFrame:
+    lon_min, lon_max, lat_min, lat_max = resolve_bbox(args, manifest, source_dataset)
     lons = np.arange(lon_min, lon_max + args.grid_step / 2, args.grid_step)
     lats = np.arange(lat_min, lat_max + args.grid_step / 2, args.grid_step)
     lon_grid, lat_grid = np.meshgrid(lons, lats)
@@ -193,7 +199,7 @@ def build_prediction_grid(args: argparse.Namespace, config: dict[str, Any], mani
         season_df["tile_date"] = timestamp
         season_df["fish_year"] = 2020
         season_df["fish_month"] = pd.to_datetime(timestamp).month
-        season_df["source_dataset"] = default_category(config, "source_dataset")
+        season_df["source_dataset"] = source_dataset
         season_df["gear"] = default_category(config, "gear")
         season_df["region"] = default_category(config, "region")
         season_df["sub_region"] = default_category(config, "sub_region")
@@ -201,14 +207,24 @@ def build_prediction_grid(args: argparse.Namespace, config: dict[str, Any], mani
     return pd.concat(rows, ignore_index=True)
 
 
-def resolve_bbox(args: argparse.Namespace, manifest: pd.DataFrame) -> tuple[float, float, float, float]:
+def resolve_bbox(args: argparse.Namespace, manifest: pd.DataFrame, source_dataset: str) -> tuple[float, float, float, float]:
     if args.bbox:
         return tuple(args.bbox)  # type: ignore[return-value]
+    if "source_dataset" in manifest.columns and source_dataset:
+        subset = manifest[manifest["source_dataset"].astype(str) == source_dataset]
+        if not subset.empty:
+            manifest = subset
     lon_min = float(manifest["fish_lon"].min()) - args.padding_deg
     lon_max = float(manifest["fish_lon"].max()) + args.padding_deg
     lat_min = float(manifest["fish_lat"].min()) - args.padding_deg
     lat_max = float(manifest["fish_lat"].max()) + args.padding_deg
     return lon_min, lon_max, lat_min, lat_max
+
+
+def source_dataset_for_target(target: str, config: dict[str, Any]) -> str:
+    if "__" in target:
+        return target.split("__", 1)[0]
+    return default_category(config, "source_dataset")
 
 
 def default_category(config: dict[str, Any], feature: str) -> str:
@@ -425,7 +441,14 @@ def plot_target_maps(pred: pd.DataFrame, target: str, stem: Path) -> None:
 
 
 def format_species_label(name: str) -> str:
+    if "__" in name:
+        dataset, species = name.split("__", 1)
+        return f"{dataset}: {species.replace('_', ' ')}"
     return name.replace("_", " ")
+
+
+def safe_stem(name: str) -> str:
+    return name.replace("/", "_").replace(" ", "_")
 
 
 if __name__ == "__main__":
