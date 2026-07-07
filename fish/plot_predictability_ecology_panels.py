@@ -222,7 +222,8 @@ def prepare_run_dataframe(run_df: pd.DataFrame, ecology: pd.DataFrame, split: st
 
 
 def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
-    y_col = f"{split}_hotspot_auprc_present_only"
+    presence_auprc_col = f"{split}_presence_auprc"
+    hotspot_auprc_col = f"{split}_hotspot_auprc_present_only"
     hotspot_prev_col = f"{split}_hotspot_prevalence_present_only"
     fig_height = max(8.6, 4.4 + 0.24 * len(df))
     fig, axes = plt.subplots(
@@ -232,8 +233,8 @@ def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
         gridspec_kw={"height_ratios": [2.0, max(1.25, 0.09 * len(df))], "hspace": 0.24, "wspace": 0.20},
         constrained_layout=True,
     )
-    plot_scatter(axes[0, 0], df, x_col="prevalence", x_label="Observed prevalence", y_col=y_col)
-    plot_scatter(axes[0, 1], df, x_col=hotspot_prev_col, x_label="Hotspot prevalence", y_col=y_col, show_size_legend=False)
+    plot_scatter(axes[0, 0], df, x_col="prevalence", x_label="Presence prevalence", y_col=presence_auprc_col, y_label="Presence AUPRC")
+    plot_scatter(axes[0, 1], df, x_col=hotspot_prev_col, x_label="Hotspot prevalence", y_col=hotspot_auprc_col, y_label="Hotspot AUPRC", show_size_legend=False)
     plot_metric_bars(axes[1, 0], df, split)
     axes[1, 1].axis("off")
     fig.suptitle(run_name.replace("_", " "), y=1.02, fontsize=11)
@@ -249,6 +250,7 @@ def plot_scatter(
     x_col: str,
     x_label: str,
     y_col: str,
+    y_label: str,
     show_size_legend: bool = True,
 ) -> None:
     counts = df["max_observed_count"].replace([np.inf, -np.inf], np.nan)
@@ -268,7 +270,7 @@ def plot_scatter(
     for _, row in df.iterrows():
         ax.annotate(row["species_label"], (row[x_col], row[y_col]), xytext=(3, 2), textcoords="offset points", fontsize=6.5)
     ax.set_xlabel(x_label)
-    ax.set_ylabel("Hotspot AUPRC")
+    ax.set_ylabel(y_label)
     set_padded_limits(ax, df[x_col], axis="x", pad=0.05)
     set_padded_limits(ax, df[y_col], axis="y", pad=0.05)
     ax.set_box_aspect(1.0)
