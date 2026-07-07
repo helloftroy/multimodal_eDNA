@@ -207,6 +207,10 @@ def prepare_run_dataframe(run_df: pd.DataFrame, ecology: pd.DataFrame, split: st
         if col not in out.columns:
             out[col] = np.nan
         out[col] = pd.to_numeric(out[col], errors="coerce")
+    hotspot_prev_col = f"{split}_hotspot_prevalence_present_only"
+    if hotspot_prev_col not in out.columns:
+        out[hotspot_prev_col] = np.nan
+    out[hotspot_prev_col] = pd.to_numeric(out[hotspot_prev_col], errors="coerce")
     out["prevalence"] = pd.to_numeric(out["prevalence"], errors="coerce")
     out["max_observed_count"] = pd.to_numeric(out["max_observed_count"], errors="coerce")
     y_col = f"{split}_hotspot_auprc_present_only"
@@ -219,16 +223,19 @@ def prepare_run_dataframe(run_df: pd.DataFrame, ecology: pd.DataFrame, split: st
 
 def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
     y_col = f"{split}_hotspot_auprc_present_only"
-    fig_height = max(8.6, 4.2 + 0.24 * len(df))
+    hotspot_prev_col = f"{split}_hotspot_prevalence_present_only"
+    fig_height = max(8.6, 4.4 + 0.24 * len(df))
     fig, axes = plt.subplots(
         2,
-        1,
-        figsize=(8.8, fig_height),
-        gridspec_kw={"height_ratios": [2.0, max(1.25, 0.09 * len(df))], "hspace": 0.24},
+        2,
+        figsize=(11.8, fig_height),
+        gridspec_kw={"height_ratios": [2.0, max(1.25, 0.09 * len(df))], "hspace": 0.24, "wspace": 0.20},
         constrained_layout=True,
     )
-    plot_scatter(axes[0], df, y_col)
-    plot_metric_bars(axes[1], df, split)
+    plot_scatter(axes[0, 0], df, x_col="prevalence", x_label="Observed prevalence", y_col=y_col)
+    plot_scatter(axes[0, 1], df, x_col=hotspot_prev_col, x_label="Hotspot prevalence", y_col=y_col, show_size_legend=False)
+    plot_metric_bars(axes[1, 0], df, split)
+    axes[1, 1].axis("off")
     fig.suptitle(run_name.replace("_", " "), y=1.02, fontsize=11)
     png_path = stem.with_suffix(".png")
     fig.savefig(png_path, bbox_inches="tight")
@@ -236,14 +243,21 @@ def plot_run(df: pd.DataFrame, run_name: str, split: str, stem: Path) -> Path:
     return png_path
 
 
-def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
+def plot_scatter(
+    ax: plt.Axes,
+    df: pd.DataFrame,
+    x_col: str,
+    x_label: str,
+    y_col: str,
+    show_size_legend: bool = True,
+) -> None:
     counts = df["max_observed_count"].replace([np.inf, -np.inf], np.nan)
     finite_counts = counts[np.isfinite(counts)]
     count_min = float(finite_counts.min()) if not finite_counts.empty else 0.0
     count_max = float(finite_counts.max()) if not finite_counts.empty else 1.0
     sizes = scale_sizes(counts, count_min, count_max)
     ax.scatter(
-        df["prevalence"],
+        df[x_col],
         df[y_col],
         s=sizes,
         c="#4c78a8",
@@ -252,14 +266,15 @@ def plot_scatter(ax: plt.Axes, df: pd.DataFrame, y_col: str) -> None:
         linewidth=0.6,
     )
     for _, row in df.iterrows():
-        ax.annotate(row["species_label"], (row["prevalence"], row[y_col]), xytext=(3, 2), textcoords="offset points", fontsize=6.5)
-    ax.set_xlabel("Observed prevalence")
+        ax.annotate(row["species_label"], (row[x_col], row[y_col]), xytext=(3, 2), textcoords="offset points", fontsize=6.5)
+    ax.set_xlabel(x_label)
     ax.set_ylabel("Hotspot AUPRC")
-    set_padded_limits(ax, df["prevalence"], axis="x", pad=0.05)
+    set_padded_limits(ax, df[x_col], axis="x", pad=0.05)
     set_padded_limits(ax, df[y_col], axis="y", pad=0.05)
     ax.set_box_aspect(1.0)
     ax.grid(True, color="#d8d8d8", linewidth=0.5, alpha=0.8)
-    add_size_legend(ax, counts, count_min, count_max)
+    if show_size_legend:
+        add_size_legend(ax, counts, count_min, count_max)
 
 
 def plot_metric_bars(ax: plt.Axes, df: pd.DataFrame, split: str) -> None:
