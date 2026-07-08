@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
 import sys
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -83,6 +85,8 @@ def main() -> None:
     add_gear(rows, args.raw_metadata_tsv)
     rows = [row for row in rows if all(Path(row.get("tile_path", "")).exists() for _ in [0])]
     rows = [row for row in rows if any(row.get(f"NMF{i}", "").strip() for i in range(1, args.k + 1))]
+    if "granite" in args.feature_blocks and args.embeddings_bundle:
+        rows = filter_rows_to_embedding_bundle(rows, args.embeddings_bundle)
     if not rows:
         raise SystemExit("No usable rows after manifest/score merge.")
     for idx, row in enumerate(rows):
@@ -219,6 +223,9 @@ def build_features(args: argparse.Namespace, block: str, rows: list[dict[str, st
     if block == "physchem_reduced":
         return rows_to_matrix(rows, PHYS_REDUCED), list(PHYS_REDUCED), []
     if block == "granite":
+        if args.embeddings_bundle:
+            embeddings = load_bundle_embeddings_for_rows(args.embeddings_bundle, rows)
+            return embeddings.astype(np.float32), [f"granite_pooled_{idx:03d}" for idx in range(embeddings.shape[1])], []
         embeddings_path = args.embeddings_npy or args.embedding_dir / f"{args.assay}_{args.transform}_granite_pooled_embeddings.npy"
         granite_args = argparse.Namespace(
             feature_mode="satellite",
@@ -302,6 +309,52 @@ def merge_scores(rows: list[dict[str, str]], score_rows: list[dict[str, str]]) -
             if col != "group_id":
                 merged[col] = value
         out.append(merged)
+    return out
+
+
+def filter_rows_to_embedding_bundle(rows: list[dict[str, str]], bundle_path: Path) -> list[dict[str, str]]:
+    bundle_ids = set(bundle_metadata_by_group(bundle_path))
+    kept = [row for row in rows if row.get("group_id", "") in bundle_ids]
+    print(
+        f"Filtered rows to embedding bundle coverage: kept={len(kept):,}/{len(rows):,} "
+        f"bundle={bundle_path}",
+        flush=True,
+    )
+    return kept
+
+
+def load_bundle_embeddings_for_rows(bundle_path: Path, rows: list[dict[str, str]]) -> np.ndarray:
+    metadata_by_group = bundle_metadata_by_group(bundle_path)
+    with zipfile.ZipFile(bundle_path) as z:
+        with z.open("embeddings.npy") as f:
+            embeddings = np.load(io.BytesIO(f.read()))
+    indices = []
+    missing = []
+    for row in rows:
+        group_id = row.get("group_id", "")
+        meta = metadata_by_group.get(group_id)
+        if meta is None:
+            missing.append(group_id)
+            continue
+        indices.append(int(meta["row_index"]))
+    if missing:
+        raise SystemExit(f"Embedding bundle is missing {len(missing):,} requested group_id rows.")
+    aligned = embeddings[np.asarray(indices, dtype=np.int64)]
+    print(f"Loaded aligned Granite embeddings from bundle: {bundle_path} shape={aligned.shape}", flush=True)
+    return aligned.astype(np.float32)
+
+
+def bundle_metadata_by_group(bundle_path: Path) -> dict[str, dict[str, str]]:
+    with zipfile.ZipFile(bundle_path) as z:
+        with z.open("metadata.csv") as f:
+            rows = list(csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")))
+    out = {}
+    for idx, row in enumerate(rows):
+        group_id = row.get("group_id", "")
+        if not group_id:
+            continue
+        row.setdefault("row_index", str(idx))
+        out[group_id] = row
     return out
 
 
@@ -564,6 +617,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--embedding-dir", type=Path, default=DEFAULT_EMBEDDING_DIR)
     parser.add_argument("--embeddings-npy", type=Path)
+    parser.add_argument("--embeddings-bundle", type=Path, help="Existing Granite embedding bundle ZIP with metadata.csv and embeddings.npy; rows are aligned by group_id.")
     parser.add_argument("--replace-path-prefix", action="append", default=[], help="Rewrite tile paths as OLD=NEW; repeatable for HPC path changes.")
     parser.add_argument("--feature-blocks", nargs="+", choices=FEATURE_BLOCKS, default=list(FEATURE_BLOCKS))
     parser.add_argument("--targets", nargs="+")
