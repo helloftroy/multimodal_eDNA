@@ -285,6 +285,32 @@ Built by `figures/make_manuscript_figures_v2.py fig7` and saved as `figures/Manu
   - Granite gains steadily as communities become broader, while metadata stays roughly flat (16S) or rises less (18S).
   - Caveat for the text: the targets differ across k, so part of the rise reflects smoother, broader components.
 
+### 4.7 Supplemental Figure 4 (revised): where Granite-only predictions fail
+
+Built by `figures/make_manuscript_figures_v2.py supp4` and saved as `figures/Manuscript_v2/Supplemental Figure 4.png`. Per-sample errors are in `figures/Manuscript_v2/supplemental_figure4_granite_oof_sample_errors.csv`.
+
+**Old version.** It used the single split, mapping only the ~164 validation and test samples (`eDNA_processing/plot_granite_nmf_prediction_error_maps.py`).
+
+**New version.**
+- **Model:** out-of-fold Granite-only predictions from the cluster spatial-block CV, using the published 16S k7 and 18S k8 solutions.
+- **Coverage:** every sample is held out once, with predictions averaged over the 3 repeats. That covers all 1,118 16S and 1,099 18S samples.
+- **Error measure:** RMSE across components of the raw NMF scores, per sample.
+- **Mapping:** the mean per site (coordinates rounded to 0.01°) and season, with point size scaled by the number of samples.
+- **Colour scale:** the 5th–95th percentile of per-sample RMSE for each assay (16S 0.018–0.076, 18S 0.019–0.072); values beyond are clipped to the ends.
+
+**Per-sample RMSE.**
+- 16S: mean 0.040, median 0.037.
+- 18S: mean 0.039, median 0.036.
+
+Seasonal means:
+
+| assay | winter | spring | summer | fall |
+|---|---|---|---|---|
+| 16S | 0.039 | 0.039 | 0.042 | 0.042 |
+| 18S | 0.039 | 0.036 | 0.041 | 0.041 |
+
+**Pattern.** Errors are lowest on the offshore West Florida Shelf stations, including the summer offshore transect. They are highest at nearshore stations in the Florida Keys, Florida Bay and the Ten Thousand Islands / southwest coast. This fits Granite carrying offshore water-mass information (§4.5) and doing worst where coastal and benthic processes, not visible in a 12.6 km ocean-colour tile, dominate.
+
 ---
 
 ## 5. Fish (for the response letter; fish figures unchanged)

@@ -891,7 +891,62 @@ def supp() -> None:
     save(fig, "Supplemental Figure")
 
 
-FIGS = {"fig4": fig4, "fig7": fig7, "fig5": fig5, "fig6": fig6, "fig8": fig8, "fig9": fig9, "supp": supp}
+def supp4(scheme: str = "block12.6km") -> None:
+    """Supplemental Figure 4: where Granite-only predicts NMF composition well or poorly.
+    Per-sample RMSE across components of out-of-fold Granite-only predictions (cluster CV, published 16S k7 /
+    18S k8; predictions averaged over the 3 repeats), mean per site and season. Every sample is held out once."""
+    season_of = {12: "Winter", 1: "Winter", 2: "Winter", 3: "Spring", 4: "Spring", 5: "Spring",
+                 6: "Summer", 7: "Summer", 8: "Summer", 9: "Fall", 10: "Fall", 11: "Fall"}
+    meta = {"16s_k7": EDNA / "hellinger_nmf_exports" / "16s_replicate_averaged_metadata.csv",
+            "18s_k8_seed23": EDNA / "hellinger_nmf_exports" / "18s_replicate_averaged_metadata.csv"}
+    fig = plt.figure(figsize=(7.2, 10.6))
+    gs = fig.add_gridspec(5, 2, height_ratios=[1, 1, 1, 1, 0.09], hspace=0.14, wspace=0.08)
+    lon0, lon1, lat0, lat1 = -85.3, -79.9, 24.2, 28.3
+    cmap = plt.get_cmap("YlOrRd")
+    tops, out_rows = [], []
+    for col, analysis in enumerate(CV_FILES):
+        a, k = PUB_K[analysis]
+        o = pd.read_csv(CLUSTER_CV / f"{a}_k{k}_{scheme}_oof.csv.gz")
+        o = o[o.feature_set == "granite"]
+        o = o.groupby(["group_id", "target"]).agg(obs=("observed", "first"), pred=("oof_pred", "mean")).reset_index()
+        o["sq"] = (o.obs - o.pred) ** 2
+        e = o.groupby("group_id").sq.mean().pow(0.5).rename("rmse").reset_index()
+        e = e.merge(pd.read_csv(meta[analysis])[["group_id", "lat", "lon", "eventDateZulu"]], on="group_id", how="left")
+        e["season"] = pd.to_datetime(e.eventDateZulu, utc=True, errors="coerce").dt.month.map(season_of)
+        e = e.dropna(subset=["season", "lat", "lon"])
+        e["assay"] = a
+        out_rows.append(e)
+        e["site_lat"], e["site_lon"] = e.lat.round(2), e.lon.round(2)
+        site = e.groupby(["season", "site_lat", "site_lon"]).agg(rmse=("rmse", "mean"), n=("rmse", "size")).reset_index()
+        vmin, vmax = (float(np.nanquantile(e.rmse, q)) for q in (0.05, 0.95))
+        norm = mpl.colors.Normalize(vmin, vmax)  # 5th–95th percentile, values beyond are clipped to the ends
+        for r, season in enumerate(SEASON_ORDER):
+            ax = fig.add_subplot(gs[r, col])
+            add_land(ax)
+            map_extent(ax, lon0, lon1, lat0, lat1)
+            degree_axes(ax, left=col == 0, bottom=r == 3)
+            sub = site[site.season == season].sort_values("rmse")
+            ax.scatter(sub.site_lon, sub.site_lat, c=sub.rmse, cmap=cmap, norm=norm, s=6 + 5 * np.sqrt(sub.n),
+                       edgecolors="white", linewidths=0.3, zorder=6)
+            n = int((e.season == season).sum())
+            ax.text(0.02, 0.03, f"{season}\nn = {n} samples", transform=ax.transAxes, ha="left", va="bottom",
+                    fontsize=6.5, color=pfs.INK)
+            if r == 0:
+                tops.append(ax)
+                ax.set_title("16S communities (k = 7)" if col == 0 else "18S communities (k = 8)", fontsize=7.5,
+                             color=pfs.INK, pad=3)
+        cax = fig.add_subplot(gs[4, col])
+        pos = cax.get_position()
+        cax.set_position([pos.x0 + pos.width * 0.15, pos.y0 + pos.height * 0.35, pos.width * 0.7, pos.height * 0.4])
+        thin_colorbar(fig, mpl.cm.ScalarMappable(norm=norm, cmap=cmap), cax,
+                      "Per-sample RMSE across components, Granite only", orientation="horizontal")
+    pd.concat(out_rows).to_csv(OUT_DIR / "supplemental_figure4_granite_oof_sample_errors.csv", index=False)
+    for ax, letter in zip(tops, "ab"):
+        panel_letter(fig, ax, letter)
+    save(fig, "Supplemental Figure 4")
+
+
+FIGS = {"fig4": fig4, "fig7": fig7, "fig5": fig5, "fig6": fig6, "fig8": fig8, "fig9": fig9, "supp": supp, "supp4": supp4}
 
 if __name__ == "__main__":
     style()
