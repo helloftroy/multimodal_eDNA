@@ -265,6 +265,21 @@ The raw OLCI tiles were deleted from the cluster (only `satellite/granite_data/{
 - When neighbouring days are in training (event-date CV), metadata already captures it.
 - On choosing k: a smaller k raises R², but mostly by predicting coarser targets. The 16S k7 and 18S k8 solutions keep their interpretability, and the key Granite result (16S NMF2) holds at k = 7.
 
+### 4.6 Figure 7 (revised, 2026-12-12)
+
+Built by `figures/make_manuscript_figures_v2.py fig7` and saved as `figures/Manuscript_v2/Figure 7.png`. It uses the published solutions: 16S k = 7 and 18S k = 8.
+
+- **a/b:** Granite-only R² per component under spatial-block CV, from the cluster run. The two components where Granite improves on metadata are shown darker and bold.
+  - 16S: NMF1 0.51, NMF2 0.62, NMF3 0.05, NMF4 0.56, NMF5 0.48, NMF6 0.44, NMF7 0.36.
+  - 18S: NMF1 0.31, NMF2 0.45, NMF3 0.45, NMF4 0.10, NMF5 0.38, NMF6 0.49, NMF7 0.29, NMF8 0.51.
+- **c:** mean R² across components for each single-source feature set under event-date, cruise and spatial-block CV (16S filled, 18S open).
+  - Metadata and Granite come from the cluster run (§4.5). Physicochemistry, OWT and seascape come from the laptop feature-block CV (§4.1). The two sources agree within about 0.01 where they overlap.
+  - Metadata + Granite is deliberately left out of the figure and reported in the text.
+- **d:** metadata versus metadata + Granite for 16S NMF2 (*Prochlorococcus* offshore) and 18S NMF3 (dinoflagellate–copepod) under each scheme. Each row is labelled with the paired-bootstrap Δ and its 95% CI.
+  - 16S NMF2: event-date −0.007 [−0.034, 0.022]; cruise **+0.057 [0.011, 0.107]**; block **+0.057 [0.018, 0.092]**.
+  - 18S NMF3: event-date −0.004 [−0.036, 0.033]; cruise **+0.046 [0.016, 0.081]**; block +0.059 [−0.024, 0.144].
+  - Both are offshore-associated communities, which fits Granite capturing water-mass and offshore conditions that the sampling metadata misses when the model has to extrapolate.
+
 ---
 
 ## 5. Fish (for the response letter; fish figures unchanged)
