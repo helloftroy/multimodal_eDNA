@@ -546,7 +546,7 @@ def fig7() -> None:
     outer = fig.add_gridspec(2, 1, height_ratios=[1.0, 1.05], hspace=0.28)
     top = outer[0].subgridspec(1, 2, wspace=1.3)
     bottom = outer[1].subgridspec(1, 2, width_ratios=[1.25, 1.0], wspace=0.62)
-    right = bottom[0, 1].subgridspec(2, 1, height_ratios=[1.0, 0.72], hspace=0.95)
+    right = bottom[0, 1].subgridspec(2, 1, height_ratios=[1.0, 0.95], hspace=0.75)
     pub = {a: comp[(comp.assay == PUB_K[a][0]) & (comp.k == PUB_K[a][1])] for a in CV_FILES}
     gr = pd.concat([d[d.scheme == bar_scheme] for d in pub.values()]).granite
     xmax = max(0.7, gr.max() + 0.08)
@@ -631,9 +631,9 @@ def fig7() -> None:
             sig = r.mdG_minus_md_lo > 0
             axd.annotate("", xy=(r.metadata_plus_granite, -y), xytext=(r.metadata, -y),
                          arrowprops=dict(arrowstyle="-|>", lw=1.1, mutation_scale=7,
-                                         color="#eb6834" if sig else "#c9c8c2"), zorder=2)
+                                         color="#eb6834"), zorder=2)
             axd.scatter([r.metadata], [-y], s=26, color="#2a78d6", edgecolors="white", linewidths=0.5, zorder=3)
-            axd.scatter([r.metadata_plus_granite], [-y], s=26, color="#eb6834" if sig else "#c9c8c2",
+            axd.scatter([r.metadata_plus_granite], [-y], s=26, color="#eb6834",
                         edgecolors="white", linewidths=0.5, zorder=3)
             axd.text(0.995, -y, f"Δ {r.mdG_minus_md:+.3f}",
                      transform=axd.get_yaxis_transform(), ha="right", va="center", fontsize=5.8,
@@ -656,14 +656,6 @@ def fig7() -> None:
         title = ("16S " if analysis.startswith("16") else "18S ") + t + ": " + NMF_NAMES[analysis][t]
         axd.text(0.0, max(ys) + 0.62, title, transform=axd.get_yaxis_transform(), ha="left", va="bottom",
                  fontsize=6.3, color=pfs.INK, fontweight="bold")
-    leg = [Line2D([0], [0], marker="o", ls="", markersize=4.5, color="#2a78d6", markeredgecolor="white", label="Metadata"),
-           Line2D([0], [0], marker="o", ls="", markersize=4.5, color="#eb6834", markeredgecolor="white",
-                  label="Metadata + Granite (gain, 95% CI > 0)"),
-           Line2D([0], [0], marker="o", ls="", markersize=4.5, color="#c9c8c2", markeredgecolor="white",
-                  label="Metadata + Granite (CI includes 0)")]
-    axd.legend(handles=leg, loc="upper center", bbox_to_anchor=(0.45, -0.36), frameon=False, fontsize=5.8, ncol=1,
-               handletextpad=0.2, borderaxespad=0)
-
     # e: mean R² over components as k decreases (spatial-block CV); Granite only vs metadata
     axe = fig.add_subplot(right[1, 0])
     sb = summ[summ.scheme == bar_scheme]
@@ -674,17 +666,20 @@ def fig7() -> None:
                      markeredgewidth=0.4, zorder=3)
     axe.set_xlim(8.4, 2.6)  # k decreasing to the right
     axe.set_xticks(range(3, 9))
-    axe.set_ylim(0.2, 0.72)
+    axe.set_ylim(0.3, 0.72)
     axe.yaxis.set_major_locator(mpl.ticker.MultipleLocator(0.1))
     axe.grid(axis="y", color="#eeeeea", lw=0.5)
     axe.set_axisbelow(True)
     axe.set_xlabel("Number of NMF components (k)")
     axe.set_ylabel("Mean R², spatial-block CV", fontsize=6.3)
-    leg = [Line2D([0], [0], color="#2a78d6", lw=1.3, label="Metadata"), Line2D([0], [0], color="#eb6834", lw=1.3, label="Granite only"),
+    # one legend shared by d and e (blue = metadata; orange = with Granite: d metadata + Granite, e Granite only)
+    leg = [Line2D([0], [0], color="#2a78d6", ls="", marker="o", markersize=4.5, markeredgecolor="white", label="Metadata"),
            Line2D([0], [0], color=pfs.INK_SECONDARY, lw=1.1, marker="o", markersize=3, label="16S"),
+           Line2D([0], [0], color="#eb6834", ls="", marker="o", markersize=4.5, markeredgecolor="white",
+                  label="Metadata + Granite (d) / Granite only (e)"),
            Line2D([0], [0], color=pfs.INK_SECONDARY, lw=1.1, ls=(0, (3, 2)), marker="s", markersize=3, label="18S")]
-    axe.legend(handles=leg, loc="lower center", frameon=False, fontsize=5.6, ncol=4, handlelength=1.6, handletextpad=0.3,
-               columnspacing=0.7, borderaxespad=0.1)
+    axe.legend(handles=leg, loc="lower left", bbox_to_anchor=(-0.02, 1.05), frameon=False, fontsize=5.8, ncol=2,
+               handlelength=1.6, handletextpad=0.3, columnspacing=0.9, borderaxespad=0)
     for ax, letter in zip([*axes_ab, axc, axd, axe], "abcde"):
         panel_letter(fig, ax, letter)
     save(fig, "Figure 7")

@@ -275,11 +275,11 @@ Built by `figures/make_manuscript_figures_v2.py fig7` and saved as `figures/Manu
 - **c:** mean R² across components for each single-source feature set under event-date, cruise and spatial-block CV (16S filled, 18S open).
   - Metadata and Granite come from the cluster run (§4.5). Physicochemistry, OWT and seascape come from the laptop feature-block CV (§4.1). The two sources agree within about 0.01 where they overlap.
   - Metadata + Granite is deliberately left out of the figure and reported in the text.
-- **d:** metadata versus metadata + Granite for 16S NMF2 (*Prochlorococcus* offshore) and 18S NMF3 (dinoflagellate–copepod) under each scheme. Each row is labelled with Δ only; the CIs below go in the Results text. Orange marks a gain whose paired-bootstrap 95% CI excludes 0; grey marks one whose CI includes 0.
+- **d:** metadata versus metadata + Granite for 16S NMF2 (*Prochlorococcus* offshore) and 18S NMF3 (dinoflagellate–copepod) under each scheme. Metadata is blue and metadata + Granite orange in every row. Each row is labelled with Δ only: bold black when the paired-bootstrap 95% CI excludes 0, grey otherwise. The CIs below go in the Results text. Panels d and e share one legend (blue = metadata; orange = metadata + Granite in d, Granite only in e).
   - 16S NMF2: event-date −0.007 [−0.034, 0.022]; cruise **+0.057 [0.011, 0.107]**; block **+0.057 [0.018, 0.092]**.
   - 18S NMF3: event-date −0.004 [−0.036, 0.033]; cruise **+0.046 [0.016, 0.081]**; block +0.059 [−0.024, 0.144].
   - Both are offshore-associated communities, which fits Granite capturing water-mass and offshore conditions that the sampling metadata misses when the model has to extrapolate.
-- **e:** mean R² over components under spatial-block CV as k decreases (16S k = 7→3, solid; 18S k = 8→3, dashed), for Granite only and for metadata. Source: `sensitivity/cluster_nmf_cv/outputs/summary_by_k.csv`.
+- **e:** mean R² over components under spatial-block CV as k decreases (16S k = 7→3, solid; 18S k = 8→3, dashed), for Granite only and for metadata (y-axis from 0.3). Source: `sensitivity/cluster_nmf_cv/outputs/summary_by_k.csv`.
   - 16S Granite only, k = 7 → 3: 0.430, 0.462, 0.481, 0.501, 0.567. Metadata over the same k: 0.666, 0.685, 0.661, 0.653, 0.679.
   - 18S Granite only, k = 8 → 3: 0.371, 0.390, 0.410, 0.420, 0.490, 0.504. Metadata over the same k: 0.575, 0.592, 0.603, 0.631, 0.634, 0.654.
   - Granite gains steadily as communities become broader, while metadata stays roughly flat (16S) or rises less (18S).
