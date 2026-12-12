@@ -5,7 +5,8 @@ Per assay, one .npz with the CV rows (Granite-matched eDNA samples; same rows as
   feature atoms  metadata (no gear), physchem_all, granite (512-d), owt, seascape  [+ olci if its CSV exists]
   group labels   event_date, cruise (cruise_id), block12.6km
   targets        NMF scores for every requested k, from the random-init stability reference solutions
-                 (eDNA_data_sources/processed/hellinger_nmf_stability/{assay}_k{k}_reference_scores.csv)
+                 (eDNA_data_sources/processed/hellinger_nmf_stability/{assay}_k{k}_reference_scores.csv);
+                 for the published k (16S k7, 18S k8) the published score files are used instead
 Categorical atoms (owt_class, seascape_class) are stored as strings in *_cat arrays.
 
   ~/miniforge3/bin/python3 multimodal_granite/sensitivity/cluster_nmf_cv/build_inputs.py --k 3 4 5 6 7 8 9 10
@@ -76,8 +77,10 @@ def main():
         assert (out["group_cruise"] != "").all()
         ks = []
         for k in a.k:
-            f = STAB / f"{assay}_k{k}_reference_scores.csv"
-            s = pd.read_csv(f, index_col=0)
+            # published k (16S k7, 18S k8): use the published scores (same solution, cosine 1.000 to the random-init
+            # reference) so component numbering and scale match the paper and the earlier CV runs
+            f = cfg["scores"] if k == cfg["k"] else STAB / f"{assay}_k{k}_reference_scores.csv"
+            s = pd.read_csv(f, index_col=0)[[f"NMF{i}" for i in range(1, k + 1)]]
             missing = set(gid) - set(s.index)
             assert not missing, f"{len(missing)} CV rows missing from {f.name}"
             out[f"Y_k{k}"] = s.loc[gid].to_numpy(np.float32)

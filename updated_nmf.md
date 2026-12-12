@@ -232,8 +232,12 @@ Change in mean presence AUPRC versus metadata, with 95% CI. Columns are random r
 ## 6. Next steps
 
 1. Finish the stability run, then choose the stable k per assay (§2.2).
-2. Cluster CV on any new stable solutions (`sensitivity/cluster_nmf_cv/`), fitting metadata, Granite only and metadata + Granite under all three schemes.
-   - Metadata is needed as the baseline for the Granite comparison.
-   - Physchem, OWT and seascape are not rerun.
-   - If the published k7/k8 turn out to be the stable optimum, §4 already covers them and no rerun is needed.
+2. **Cluster CV across k (submitted 2026-12-12):** `sensitivity/cluster_nmf_cv/`, 33 array tasks.
+   - Scope: 16S k = 3–7 and 18S k = 3–8, each under event-date, cruise and 12.6 km block CV (3 repeats × 5 folds).
+   - Feature sets: metadata, Granite only, metadata + Granite.
+   - Targets:
+     - k = 7 (16S) and k = 8 (18S) use the published score files, so the numbering matches the paper. They reproduce the earlier CV targets exactly (max difference 5e-11).
+     - Every other k uses the lowest-error random-init solution from §2, with components ordered by stability.
+   - Question: does a smaller k (fewer, broader communities) raise R², especially for Granite? If not, keep 16S k7 and 18S k8.
+   - Note: mean R² over components is not strictly comparable across k, because the targets differ. Compare each feature set's mean R² at each k, and Granite relative to metadata at the same k.
 3. Figure 7 regenerated from the final solution (`figures/make_manuscript_figures_v2.py fig7`).
