@@ -207,6 +207,65 @@ The raw OLCI tiles were deleted from the cluster (only `satellite/granite_data/{
 
 ---
 
+### 4.5 Does a smaller k change predictability? (cluster run, 2026-12-12)
+
+**Scope.** `sensitivity/cluster_nmf_cv/`, summarized by `summarize_nmf_cv.py`. Outputs: `outputs/summary_by_k.csv` and `outputs/components_by_k.csv`.
+- 16S k = 3–7, 18S k = 3–8.
+- Metadata, Granite only and metadata + Granite.
+- Each of the three CV schemes, 3 repeats × 5 folds.
+- Paired cluster bootstrap: 2,000 draws, resampling the scheme's groups; each draw averages R² over components and repeats.
+
+**Reproduction check.** The k = 7 (16S) and k = 8 (18S) tasks reproduce the earlier CV:
+- 16S k7 event-date: metadata 0.723 vs 0.722 before; Granite 0.403 vs 0.404; metadata + Granite 0.657 vs 0.653.
+- Block and cruise agree within about 0.01. This is attributed to differences between the cluster and laptop software versions.
+
+**Mean R² over components.** Each cell gives metadata / Granite / metadata + Granite, then Δ = (metadata + Granite − metadata) with its 95% CI.
+
+16S:
+
+| k | event-date | cruise | 12.6 km block |
+|---|---|---|---|
+| 3 | 0.783 / 0.579 / 0.771; Δ −0.013 [−0.028, 0.002] | 0.737 / 0.559 / 0.755; **Δ +0.018 [−0.003, 0.042]** | 0.679 / 0.567 / 0.700; **Δ +0.021 [0.000, 0.041]** |
+| 4 | 0.764 / 0.515 / 0.740; Δ −0.024 | 0.725 / 0.472 / 0.718; Δ −0.008 | 0.653 / 0.501 / 0.660; Δ +0.006 [−0.012, 0.027] |
+| 5 | 0.764 / 0.486 / 0.728; Δ −0.036 | 0.707 / 0.446 / 0.697; Δ −0.010 | 0.661 / 0.481 / 0.653; Δ −0.008 |
+| 6 | 0.753 / 0.441 / 0.700; Δ −0.053 | 0.681 / 0.377 / 0.647; Δ −0.034 | 0.685 / 0.462 / 0.650; Δ −0.036 |
+| 7 | 0.723 / 0.403 / 0.657; Δ −0.066 | 0.636 / 0.342 / 0.594; Δ −0.042 | 0.666 / 0.430 / 0.620; Δ −0.046 |
+
+18S:
+
+| k | event-date | cruise | 12.6 km block |
+|---|---|---|---|
+| 3 | 0.700 / 0.506 / 0.665; Δ −0.035 | 0.636 / 0.475 / 0.637; Δ +0.001 [−0.035, 0.038] | 0.654 / 0.504 / 0.638; Δ −0.016 |
+| 4 | 0.701 / 0.486 / 0.666; Δ −0.035 | 0.639 / 0.435 / 0.623; Δ −0.016 | 0.634 / 0.490 / 0.639; Δ +0.005 [−0.031, 0.043] |
+| 5 | 0.692 / 0.427 / 0.646; Δ −0.046 | 0.630 / 0.364 / 0.604; Δ −0.026 | 0.631 / 0.420 / 0.591; Δ −0.040 |
+| 6 | 0.646 / 0.404 / 0.600; Δ −0.047 | 0.571 / 0.349 / 0.549; Δ −0.022 | 0.603 / 0.410 / 0.554; Δ −0.049 |
+| 7 | 0.648 / 0.387 / 0.599; Δ −0.049 | 0.573 / 0.332 / 0.553; Δ −0.021 | 0.592 / 0.390 / 0.537; Δ −0.055 |
+| 8 | 0.633 / 0.364 / 0.582; Δ −0.051 | 0.565 / 0.300 / 0.531; Δ −0.034 | 0.575 / 0.371 / 0.524; Δ −0.052 |
+
+**Findings.**
+1. **Fewer components are easier to predict, for every feature set.**
+   - Granite only rises the most: 16S from 0.43 (k7) to 0.57 (k3) under blocks; 18S from 0.37 (k8) to 0.50 (k3).
+   - Part of this is mechanical: broader communities are smoother targets. Mean R² is therefore not directly comparable across k.
+2. **The gap between Granite and metadata shrinks steadily as k falls.** Under 16S blocks it is −0.236 at k7 and −0.112 at k3.
+3. **Adding Granite to metadata stops hurting at small k.**
+   - At 16S k = 3 under spatial-block and cruise CV, it helps slightly: +0.021 [0.000, 0.041] (P(Δ ≤ 0) = 0.02) and +0.018 [−0.003, 0.042] (P = 0.04).
+   - It never helps under event-date CV.
+4. **The Granite benefit is concentrated in one community: 16S *Prochlorococcus* offshore.**
+   - This is NMF2 at k7. The k3 NMF2 component is the same community (cosine 0.99).
+   - **16S k7 NMF2 (published solution):** metadata + Granite − metadata = **+0.057 [0.018, 0.092]** under spatial blocks and **+0.057 [0.011, 0.107]** under cruise hold-out; −0.007 [−0.034, 0.022] under event-date.
+   - **16S k3 NMF2:** +0.067 [0.019, 0.118] under blocks, +0.036 [0.001, 0.071] under cruise.
+   - Granite *alone* equals metadata alone for this community under blocks (Δ +0.02, CI spans 0).
+5. **Other components show only weaker signals.**
+   - 16S k3 NMF1 (a broad *Synechococcus*–SAR11 / *Picochlorum*–SAR324 community): +0.041 [0.004, 0.081], under cruise CV only.
+   - 18S k4 NMF1 (dinoflagellate–copepod, cosine 0.93 to k8 NMF3): +0.083 [−0.013, 0.171] (P = 0.05) under blocks. This matches the nominal block-CV win of a Granite set for 18S k8 NMF3 in §4.3.
+
+**Reading.**
+- Satellite embeddings add information beyond metadata only when the model must extrapolate: to new places (blocks) or new cruises. Even then, the gain is in the offshore *Prochlorococcus* community, a water-mass signal visible from space.
+- When neighbouring days are in training (event-date CV), metadata already captures it.
+- On choosing k: a smaller k raises R², but mostly by predicting coarser targets. The 16S k7 and 18S k8 solutions keep their interpretability, and the key Granite result (16S NMF2) holds at k = 7.
+
+---
+
 ## 5. Fish (for the response letter; fish figures unchanged)
 
 **Setup.**
