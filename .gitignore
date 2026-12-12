@@ -37,3 +37,13 @@ eDNA_processing/data/
 
 # Regenerable figure exports
 figures/outputs/
+
+# Sensitivity analyses: keep scripts + small cluster inputs, not local outputs/logs
+sensitivity/outputs/
+sensitivity/*.log
+sensitivity/catboost_info/
+sensitivity/cluster_nmf_cv/outputs/
+sensitivity/cluster_nmf_cv/logs/*
+!sensitivity/cluster_nmf_cv/logs/.gitkeep
+sensitivity/fish_combined_feature_sets.npz
+!sensitivity/cluster_nmf_cv/inputs/*.npz

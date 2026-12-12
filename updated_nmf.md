@@ -1,0 +1,201 @@
+# Updated NMF analysis: stability, cross-validation and Granite predictability
+
+Working notes for revising the manuscript. Every number is copied from an output file named here. Detailed logs of each run are in `sensitivity/README.md`.
+
+Last updated: 2026-12-12.
+
+---
+
+## 1. What changed and why
+
+**The original analysis** had three steps:
+1. Fit NMF to the Hellinger-transformed eDNA tables with a deterministic start (`init="nndsvda"`). The number of components was chosen from test R² and interpretability: 16S k = 7, 18S k = 8.
+2. Score every feature set with **one grouped 60/20/20 train/validation/test split**. Groups were event dates, giving about 150 test samples.
+3. Pick the best feature set per component from that single test set.
+
+**The revision addresses three problems:**
+- **The NMF solutions were never tested for stability.** It was unknown whether a different start gives the same communities, or whether another k is better supported.
+- **One test split of ~150 samples is noisy.** Per-component R² moved by up to ±0.1 between splits (18S NMF1: 0.27 on the single split vs 0.52 under CV). Picking the best of ~28 feature sets on that one split inflated the winners (winner's curse).
+- **Event-date grouping is not a temporal hold-out.** Cruises last several days, so a held-out day almost always has training samples from the day before or after (§3.2).
+
+---
+
+## 2. NMF stability across random initializations
+
+### 2.1 Method (`sensitivity/nmf_stability.py`)
+
+**Input.** The same matrices as the original NMF (`eDNA_processing/run_hellinger_nmf.py`):
+- Replicate-averaged ASV counts, keeping ASVs present in ≥ 2% of samples.
+- Hellinger transform: square root of relative abundance per sample.
+- 16S: 1,207 samples × 6,203 ASVs. 18S: 1,207 samples × 9,084 ASVs.
+
+**Model.** scikit-learn `NMF`, solver `cd`, Frobenius loss, `max_iter` 2000, `tol` 1e-4. These are the original settings, except that `init="random"` replaces nndsvda.
+- k = 3, 4, …, 10.
+- 100 independent random initializations per k and assay (seeds 0–99).
+
+**Scale normalization.** NMF is only identified up to a per-component scale: W·D and D⁻¹·H fit equally well. Each component (row of H, the ASV loadings) is rescaled to unit L2 norm, and its sample scores (column of W) are rescaled to match, before any comparison.
+- Without this step, identical solutions gave a cophenetic correlation of about 0.8. That is an artifact of the scaling, not instability.
+
+**Stability measures, per assay and k:**
+- **Cophenetic correlation** (Brunet et al. 2004).
+  1. Assign each sample to its dominant component (argmax of its scores).
+  2. Build the consensus matrix: the fraction of runs in which two samples share a component.
+  3. Correlate 1 − consensus with the cophenetic distances from average-linkage clustering of it.
+  4. A value of 1 means the sample partition is identical across starts.
+- **Dispersion** (Kim & Park 2007): the mean of 4·(C − ½)² over sample pairs, where C is the consensus value. 1 means every pair is always together or always apart.
+- **Component reproducibility.**
+  1. Take the lowest-error run as the reference.
+  2. Match every other run's components to it one-to-one (Hungarian algorithm on cosine similarity of the ASV loadings).
+  3. Per component, report the median matched cosine and the share of runs with cosine ≥ 0.9.
+  4. Call a component **stable** if it reaches cosine ≥ 0.9 in ≥ 90% of runs.
+- **Sample-score reproducibility**: Pearson r between matched score columns.
+- **Reconstruction error**: mean, SD and minimum across runs.
+- **Published solutions**: the nndsvda solutions (16S k7; 18S k8, seed_23 export) are matched to the random-init runs at the same k.
+
+**Outputs** go to `eDNA_data_sources/processed/hellinger_nmf_stability/`:
+- `nmf_stability_summary.csv`, `nmf_stability_components.csv`, `nmf_stability_original_match.csv`.
+- Per k: the reference solution (`{assay}_k{k}_reference_{scores,components}.csv`, components ordered by stability) and all runs (`{assay}_k{k}_runs.npz`).
+
+### 2.2 Results
+
+*Pending: the full run (100 starts × k 3–10 × 2 assays) is in progress.*
+
+**Pilot (16S, 6 random starts at k = 3 and k = 7):**
+- Every start reached the same reconstruction error (k = 7: 18.1951, identical to the 4th decimal).
+- Every component matched the published nndsvda k = 7 solution with cosine 1.0000.
+- After scale normalization, scores matched within 0.001, and cophenetic correlation and dispersion were both 1.000.
+
+---
+
+## 3. Cross-validation design
+
+### 3.1 Model and folds (`sensitivity/nmf_feature_block_cv.py`; cluster version `sensitivity/cluster_nmf_cv/nmf_cv.py`)
+
+**Model.** CatBoost regression per NMF component: RMSE loss, 300 iterations, learning rate 0.05, depth 6, early stopping after 30 rounds, random seed 7. These match the original runs.
+
+**Cross-validation.**
+- 5-fold grouped cross-validation, repeated 3 times with different fold assignments (fold seeds 7, 107, 207).
+- Inside each training fold, 15/85 of the groups are held out as the early-stopping validation set. This mirrors the original 70/15/15 protocol.
+- Every feature set is evaluated on identical folds.
+
+**Metric.** Pooled out-of-fold R²: every sample is predicted once by a model that never saw it, and R² is computed over all samples. It is averaged over the 3 repeats.
+
+**Rows.** The Granite-matched eDNA samples: 16S 1,118 and 18S 1,099. These are the same rows as the original runs; the original split is reproduced exactly as a check.
+
+**Targets.** The NMF targets are identical to the originals. CV observed values equal the original runs' values to within about 5e-11 for all 15 components.
+
+### 3.2 The three CV schemes
+
+| scheme | held-out unit | groups (16S / 18S) | what it tests |
+|---|---|---|---|
+| Event-date CV | one sampling day | ~200 dates | new day; neighbouring days of the same cruise remain in training |
+| Cruise hold-out CV | one whole cruise (`cruise_id`) | 30 / 30 | new time period (true temporal hold-out) |
+| Spatial-block CV | 12.6 km × 12.6 km block (the Granite tile footprint; equirectangular grid) | ~66 | new place on dates already seen |
+
+**How close are held-out samples to training samples?** For each held-out sample, take the gap to the nearest training-sample date (`metadata_no_gear`, NMF1, 3 repeats):
+
+| scheme | training sample on the same day | within 1 day | within 3 days | median gap |
+|---|---|---|---|---|
+| Event-date (16S / 18S) | 0% | 92–94% | 100% | 1 day |
+| Spatial block (16S / 18S) | 95–97% | 100% | 100% | 0 days |
+
+**Cruises do not overlap in time.**
+- There are 30 cruises, 2016-07 to 2024-07, each 2–7 days long.
+- Samples per cruise: minimum 10, median 40–41, maximum 60.
+
+---
+
+## 4. Results with the published NMF solutions (16S k7, 18S k8)
+
+### 4.1 Mean R² over components (Figure 7c)
+
+Columns are the original single split, event-date CV, cruise CV and spatial-block CV.
+
+| feature set | 16S: single / event / cruise / block | 18S: single / event / cruise / block |
+|---|---|---|
+| metadata | 0.751 / 0.722 / 0.626 / 0.653 | 0.625 / 0.634 / 0.560 / 0.580 |
+| Granite only | 0.321 / 0.404 / 0.343 / 0.422 | 0.320 / 0.358 / 0.296 / 0.379 |
+| physicochemistry (all) | 0.568 / 0.488 / 0.365 / 0.504 | 0.369 / 0.401 / 0.330 / 0.433 |
+| OWT | 0.189 / 0.219 / 0.180 / 0.215 | 0.137 / 0.168 / 0.143 / 0.167 |
+| seascape | 0.163 / 0.210 / 0.180 / 0.182 | 0.182 / 0.171 / 0.141 / 0.139 |
+| metadata + Granite | 0.622 / 0.653 / 0.590 / 0.622 | 0.544 / 0.578 / 0.527 / 0.521 |
+| metadata + physchem (reduced) | 0.685 / 0.744 / 0.660 / 0.694 | 0.631 / 0.652 / 0.576 / 0.605 |
+
+- **Cruise hold-out is the hardest test for every feature set.**
+- **Under spatial blocks, metadata stays below its event-date value, while Granite-only rises above it.**
+- **Adding Granite to metadata lowers R² under every scheme**, by 0.04–0.07 on average.
+
+### 4.2 Granite-only R² per component (Figure 7a/b: spatial-block values)
+
+Each line gives single split / event-date / cruise / block.
+
+**16S:**
+- NMF1: 0.454 / 0.484 / 0.383 / **0.499**
+- NMF2: 0.529 / 0.609 / 0.592 / **0.599**
+- NMF3: 0.117 / 0.135 / 0.060 / **0.076**
+- NMF4: 0.277 / 0.444 / 0.323 / **0.534**
+- NMF5: 0.392 / 0.489 / 0.478 / **0.460**
+- NMF6: 0.208 / 0.373 / 0.310 / **0.445**
+- NMF7: 0.272 / 0.293 / 0.256 / **0.341**
+
+**18S:**
+- NMF1: −0.274 / 0.227 / 0.074 / **0.314**
+- NMF2: 0.585 / 0.428 / 0.382 / **0.455**
+- NMF3: 0.463 / 0.502 / 0.496 / **0.475**
+- NMF4: 0.252 / 0.183 / 0.098 / **0.126**
+- NMF5: 0.510 / 0.323 / 0.255 / **0.355**
+- NMF6: 0.300 / 0.474 / 0.437 / **0.488**
+- NMF7: 0.257 / 0.256 / 0.199 / **0.295**
+- NMF8: 0.466 / 0.473 / 0.429 / **0.525**
+
+### 4.3 Does any component need Granite?
+
+This compares the best feature set per component (out of 20 sets), CV winner versus the best set containing Granite. Each paired cluster bootstrap uses 2,000 draws, resampling the scheme's own groups.
+
+- **Event-date CV:** no component is won by a Granite set. The two original Granite winners (16S NMF2, 18S NMF5) now go to metadata + physchem.
+- **Spatial-block CV:** Granite sets nominally win 16S NMF2 and 18S NMF3. Both are ties:
+  - 16S NMF2: +0.010 [−0.154, 0.161].
+  - 18S NMF3: +0.019 [−0.202, 0.193].
+- **Cruise CV:** Granite sets nominally win 18S NMF3 and 18S NMF7.
+  - 18S NMF3: +0.005 [−0.020, 0.035], a tie.
+  - 18S NMF7: the top 3 sets all contain Granite (metadata + Granite + physchem_all = 0.272, best in all 3 repeats). It is +0.045 [−0.019, 0.115] over the best set without Granite (P = 0.09). Suggestive, not significant, on a weakly predicted component.
+- **Original winners mostly change:** 11 of 15 components get a new winner under both event-date and block CV. metadata + physchem_reduced wins 16 of 30 component × scheme cells.
+  - The original single-split R² of the winners was mostly 0.04–0.10 above their CV values, consistent with the winner's curse.
+  - **Figure 8 (best model per component) is dropped from the revision.**
+
+### 4.4 OLCI raw pooled
+
+The raw OLCI tiles were deleted from the cluster (only `satellite/granite_data/{catalogue.csv, products, tile_channel_summary.csv}` remain), so OLCI raw pooled could not be re-evaluated under CV. **It keeps its original single-split values** (mean test R² over components: 16S 0.341, n = 7; 18S 0.274, n = 8; from `catboost_nmf_all_model_best_by_feature.csv`). Re-cutting the tiles from `products/` would be possible only if those raw Sentinel-3 products are still complete. That has not been checked.
+
+---
+
+## 5. Fish (for the response letter; fish figures unchanged)
+
+**Setup.**
+- Combined GF + CRCP + FWC-FIM models: 29,162 events, 30 species, 3-bin CatBoost.
+- Four feature sets: metadata, metadata + satellite-matching fields, metadata + Granite, Granite only.
+- Three schemes: random rows (like the original), survey month held out, 12.6 km blocks. 3 repeats × 5 folds.
+
+**Result: metadata is the best set in 89 of 90 species × scheme cells; Granite never wins.**
+
+Change in mean presence AUPRC versus metadata, with 95% CI. Columns are random rows / survey month / 12.6 km blocks.
+
+| survey | + Granite | Granite only |
+|---|---|---|
+| GF | −0.028 / −0.073 / −0.033 | −0.056 / −0.160 / −0.080 |
+| CRCP | −0.015 / −0.030 / −0.029 | −0.048 / −0.096 / −0.087 |
+| FWC-FIM | −0.024 / −0.039 / −0.022 | −0.177 / −0.248 / −0.205 |
+
+- All 27 CIs exclude 0 (see `sensitivity/README.md`).
+- Random-row CV reproduces the single split within 0.03.
+
+---
+
+## 6. Next steps
+
+1. Finish the stability run, then choose the stable k per assay (§2.2).
+2. Cluster CV on any new stable solutions (`sensitivity/cluster_nmf_cv/`), fitting metadata, Granite only and metadata + Granite under all three schemes.
+   - Metadata is needed as the baseline for the Granite comparison.
+   - Physchem, OWT and seascape are not rerun.
+   - If the published k7/k8 turn out to be the stable optimum, §4 already covers them and no rerun is needed.
+3. Figure 7 regenerated from the final solution (`figures/make_manuscript_figures_v2.py fig7`).
