@@ -255,7 +255,8 @@ The raw OLCI tiles were deleted from the cluster (only `satellite/granite_data/{
    - **16S k7 NMF2 (published solution):** metadata + Granite − metadata = **+0.057 [0.018, 0.092]** under spatial blocks and **+0.057 [0.011, 0.107]** under cruise hold-out; −0.007 [−0.034, 0.022] under event-date.
    - **16S k3 NMF2:** +0.067 [0.019, 0.118] under blocks, +0.036 [0.001, 0.071] under cruise.
    - Granite *alone* equals metadata alone for this community under blocks (Δ +0.02, CI spans 0).
-5. **Other components show only weaker signals.**
+5. **A second, weaker case recurs at every k: 18S dinoflagellate–copepod (published NMF3).** In the published k8 solution, metadata + Granite − metadata = **+0.046 [0.016, 0.081]** under cruise hold-out and +0.059 [−0.024, 0.144] under blocks. The same community at k = 5–7 gives +0.052 to +0.058 under cruise (CI excludes 0) and +0.063 to +0.083 under blocks (CI includes 0). See Appendix A2.
+6. **Other components show only weaker signals.**
    - 16S k3 NMF1 (a broad *Synechococcus*–SAR11 / *Picochlorum*–SAR324 community): +0.041 [0.004, 0.081], under cruise CV only.
    - 18S k4 NMF1 (dinoflagellate–copepod, cosine 0.93 to k8 NMF3): +0.083 [−0.013, 0.171] (P = 0.05) under blocks. This matches the nominal block-CV win of a Granite set for 18S k8 NMF3 in §4.3.
 
@@ -300,3 +301,327 @@ Change in mean presence AUPRC versus metadata, with 95% CI. Columns are random r
    - Question: does a smaller k (fewer, broader communities) raise R², especially for Granite? If not, keep 16S k7 and 18S k8.
    - Note: mean R² over components is not strictly comparable across k, because the targets differ. Compare each feature set's mean R² at each k, and Granite relative to metadata at the same k.
 3. Figure 7 regenerated from the final solution (`figures/make_manuscript_figures_v2.py fig7`).
+
+---
+
+## Appendix A. NMF CV across k: all numbers
+
+Values are pooled out-of-fold R², averaged over 3 repeats. Δ is a paired cluster-bootstrap difference with its 95% CI (2,000 draws, resampling the scheme's groups). `*` marks a CI that excludes 0.
+Source files: `sensitivity/cluster_nmf_cv/outputs/summary_by_k.csv` and `components_by_k_bootstrap.csv`. Each component of a non-published k is matched to the published community it most resembles; the cosine is in `component_match_to_published.csv`.
+
+### A1. Mean over components
+
+| assay | k | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| 16S | 3 | event-date | 0.783 | 0.579 | 0.771 | -0.013 [-0.028, +0.002] | -0.205 [-0.242, -0.169]* |
+| 16S | 3 | cruise | 0.737 | 0.559 | 0.755 | +0.018 [-0.003, +0.042] | -0.178 [-0.222, -0.132]* |
+| 16S | 3 | block | 0.679 | 0.567 | 0.700 | +0.021 [+0.000, +0.041]* | -0.112 [-0.205, -0.024]* |
+| 16S | 4 | event-date | 0.764 | 0.515 | 0.740 | -0.024 [-0.041, -0.007]* | -0.249 [-0.286, -0.214]* |
+| 16S | 4 | cruise | 0.725 | 0.472 | 0.718 | -0.008 [-0.032, +0.017] | -0.253 [-0.293, -0.211]* |
+| 16S | 4 | block | 0.653 | 0.501 | 0.660 | +0.006 [-0.012, +0.027] | -0.152 [-0.216, -0.087]* |
+| 16S | 5 | event-date | 0.764 | 0.486 | 0.728 | -0.036 [-0.051, -0.022]* | -0.279 [-0.311, -0.249]* |
+| 16S | 5 | cruise | 0.707 | 0.446 | 0.697 | -0.010 [-0.031, +0.012] | -0.261 [-0.300, -0.221]* |
+| 16S | 5 | block | 0.661 | 0.481 | 0.653 | -0.008 [-0.027, +0.016] | -0.181 [-0.237, -0.124]* |
+| 16S | 6 | event-date | 0.753 | 0.441 | 0.700 | -0.053 [-0.070, -0.037]* | -0.312 [-0.344, -0.284]* |
+| 16S | 6 | cruise | 0.681 | 0.377 | 0.647 | -0.034 [-0.062, -0.009]* | -0.303 [-0.355, -0.257]* |
+| 16S | 6 | block | 0.685 | 0.462 | 0.650 | -0.036 [-0.050, -0.020]* | -0.224 [-0.268, -0.183]* |
+| 16S | 7 | event-date | 0.723 | 0.403 | 0.657 | -0.066 [-0.081, -0.051]* | -0.320 [-0.348, -0.295]* |
+| 16S | 7 | cruise | 0.636 | 0.342 | 0.594 | -0.042 [-0.068, -0.019]* | -0.295 [-0.345, -0.251]* |
+| 16S | 7 | block | 0.666 | 0.430 | 0.620 | -0.046 [-0.067, -0.020]* | -0.236 [-0.284, -0.193]* |
+| 18S | 3 | event-date | 0.700 | 0.506 | 0.665 | -0.035 [-0.057, -0.011]* | -0.194 [-0.231, -0.155]* |
+| 18S | 3 | cruise | 0.636 | 0.475 | 0.637 | +0.001 [-0.035, +0.038] | -0.161 [-0.223, -0.102]* |
+| 18S | 3 | block | 0.654 | 0.504 | 0.638 | -0.016 [-0.056, +0.030] | -0.150 [-0.217, -0.079]* |
+| 18S | 4 | event-date | 0.701 | 0.486 | 0.666 | -0.035 [-0.052, -0.017]* | -0.215 [-0.248, -0.183]* |
+| 18S | 4 | cruise | 0.639 | 0.435 | 0.623 | -0.016 [-0.048, +0.014] | -0.204 [-0.261, -0.153]* |
+| 18S | 4 | block | 0.634 | 0.490 | 0.639 | +0.005 [-0.031, +0.043] | -0.144 [-0.210, -0.080]* |
+| 18S | 5 | event-date | 0.692 | 0.427 | 0.646 | -0.046 [-0.065, -0.027]* | -0.265 [-0.298, -0.235]* |
+| 18S | 5 | cruise | 0.630 | 0.364 | 0.604 | -0.026 [-0.056, +0.001] | -0.266 [-0.316, -0.225]* |
+| 18S | 5 | block | 0.631 | 0.420 | 0.591 | -0.040 [-0.076, +0.000] | -0.211 [-0.273, -0.147]* |
+| 18S | 6 | event-date | 0.646 | 0.404 | 0.600 | -0.047 [-0.064, -0.030]* | -0.243 [-0.271, -0.215]* |
+| 18S | 6 | cruise | 0.571 | 0.349 | 0.549 | -0.022 [-0.048, +0.002] | -0.222 [-0.268, -0.186]* |
+| 18S | 6 | block | 0.603 | 0.410 | 0.554 | -0.049 [-0.077, -0.018]* | -0.193 [-0.244, -0.141]* |
+| 18S | 7 | event-date | 0.648 | 0.387 | 0.599 | -0.049 [-0.067, -0.030]* | -0.261 [-0.291, -0.233]* |
+| 18S | 7 | cruise | 0.573 | 0.332 | 0.553 | -0.021 [-0.051, +0.007] | -0.241 [-0.285, -0.206]* |
+| 18S | 7 | block | 0.592 | 0.390 | 0.537 | -0.055 [-0.091, -0.020]* | -0.201 [-0.249, -0.154]* |
+| 18S | 8 | event-date | 0.633 | 0.364 | 0.582 | -0.051 [-0.070, -0.031]* | -0.269 [-0.300, -0.239]* |
+| 18S | 8 | cruise | 0.565 | 0.300 | 0.531 | -0.034 [-0.064, -0.010]* | -0.265 [-0.313, -0.226]* |
+| 18S | 8 | block | 0.575 | 0.371 | 0.524 | -0.052 [-0.084, -0.019]* | -0.205 [-0.255, -0.159]* |
+
+### A2. The communities where Granite helps, tracked across k
+
+**16S published NMF2 (Prochlorococcus offshore)**
+
+| k | component (cos to published) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| 3 | NMF2 (0.99) | event-date | 0.787 | 0.634 | 0.775 | -0.012 [-0.037, +0.012] | -0.153 [-0.204, -0.102]* |
+| 3 | NMF2 (0.99) | cruise | 0.729 | 0.613 | 0.765 | +0.036 [+0.001, +0.071]* | -0.116 [-0.184, -0.055]* |
+| 3 | NMF2 (0.99) | block | 0.616 | 0.635 | 0.684 | +0.067 [+0.019, +0.118]* | +0.019 [-0.121, +0.184] |
+| 4 | NMF2 (1.00) | event-date | 0.763 | 0.613 | 0.756 | -0.008 [-0.034, +0.020] | -0.150 [-0.204, -0.098]* |
+| 4 | NMF2 (1.00) | cruise | 0.699 | 0.583 | 0.742 | +0.042 [+0.003, +0.082]* | -0.116 [-0.190, -0.051]* |
+| 4 | NMF2 (1.00) | block | 0.613 | 0.615 | 0.661 | +0.049 [+0.010, +0.089]* | +0.002 [-0.145, +0.153] |
+| 5 | NMF4 (1.00) | event-date | 0.763 | 0.613 | 0.755 | -0.008 [-0.035, +0.020] | -0.149 [-0.205, -0.095]* |
+| 5 | NMF4 (1.00) | cruise | 0.696 | 0.585 | 0.742 | +0.046 [+0.005, +0.088]* | -0.110 [-0.181, -0.048]* |
+| 5 | NMF4 (1.00) | block | 0.612 | 0.614 | 0.663 | +0.050 [+0.008, +0.097]* | +0.001 [-0.150, +0.170] |
+| 6 | NMF6 (1.00) | event-date | 0.754 | 0.617 | 0.750 | -0.004 [-0.031, +0.023] | -0.138 [-0.192, -0.084]* |
+| 6 | NMF6 (1.00) | cruise | 0.676 | 0.594 | 0.734 | +0.057 [+0.015, +0.103]* | -0.082 [-0.159, -0.011]* |
+| 6 | NMF6 (1.00) | block | 0.606 | 0.612 | 0.655 | +0.049 [+0.010, +0.089]* | +0.007 [-0.146, +0.163] |
+| 7 | NMF2 (1.00) | event-date | 0.761 | 0.616 | 0.754 | -0.007 [-0.034, +0.022] | -0.145 [-0.200, -0.090]* |
+| 7 | NMF2 (1.00) | cruise | 0.682 | 0.590 | 0.738 | +0.057 [+0.011, +0.107]* | -0.091 [-0.166, -0.019]* |
+| 7 | NMF2 (1.00) | block | 0.597 | 0.619 | 0.653 | +0.057 [+0.018, +0.092]* | +0.022 [-0.137, +0.187] |
+
+**18S published NMF3 (Dinoflagellate–copepod)**
+
+| k | component (cos to published) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| 3 | NMF2 (0.90) | event-date | 0.753 | 0.593 | 0.722 | -0.031 [-0.060, +0.001] | -0.160 [-0.214, -0.108]* |
+| 3 | NMF2 (0.90) | cruise | 0.673 | 0.588 | 0.700 | +0.027 [-0.012, +0.077] | -0.085 [-0.158, -0.003]* |
+| 3 | NMF2 (0.90) | block | 0.694 | 0.579 | 0.685 | -0.009 [-0.076, +0.075] | -0.115 [-0.267, +0.046] |
+| 4 | NMF1 (0.93) | event-date | 0.739 | 0.589 | 0.724 | -0.015 [-0.045, +0.019] | -0.150 [-0.205, -0.094]* |
+| 4 | NMF1 (0.93) | cruise | 0.659 | 0.592 | 0.694 | +0.034 [-0.010, +0.092] | -0.067 [-0.143, +0.021] |
+| 4 | NMF1 (0.93) | block | 0.562 | 0.571 | 0.645 | +0.083 [-0.013, +0.171] | +0.009 [-0.194, +0.194] |
+| 5 | NMF4 (0.94) | event-date | 0.743 | 0.597 | 0.725 | -0.018 [-0.048, +0.014] | -0.146 [-0.200, -0.090]* |
+| 5 | NMF4 (0.94) | cruise | 0.644 | 0.586 | 0.696 | +0.052 [+0.009, +0.105]* | -0.058 [-0.134, +0.021] |
+| 5 | NMF4 (0.94) | block | 0.547 | 0.567 | 0.629 | +0.083 [-0.013, +0.175] | +0.021 [-0.199, +0.233] |
+| 6 | NMF6 (0.95) | event-date | 0.731 | 0.585 | 0.721 | -0.010 [-0.039, +0.022] | -0.145 [-0.202, -0.087]* |
+| 6 | NMF6 (0.95) | cruise | 0.640 | 0.584 | 0.696 | +0.055 [+0.015, +0.108]* | -0.056 [-0.127, +0.018] |
+| 6 | NMF6 (0.95) | block | 0.543 | 0.550 | 0.606 | +0.063 [-0.014, +0.134] | +0.006 [-0.209, +0.200] |
+| 7 | NMF2 (0.95) | event-date | 0.727 | 0.577 | 0.715 | -0.012 [-0.041, +0.018] | -0.150 [-0.208, -0.092]* |
+| 7 | NMF2 (0.95) | cruise | 0.627 | 0.574 | 0.685 | +0.058 [+0.015, +0.105]* | -0.053 [-0.129, +0.022] |
+| 7 | NMF2 (0.95) | block | 0.529 | 0.543 | 0.596 | +0.067 [-0.021, +0.145] | +0.014 [-0.226, +0.223] |
+| 8 | NMF3 (1.00) | event-date | 0.642 | 0.495 | 0.638 | -0.004 [-0.036, +0.033] | -0.146 [-0.207, -0.078]* |
+| 8 | NMF3 (1.00) | cruise | 0.575 | 0.495 | 0.621 | +0.046 [+0.016, +0.081]* | -0.080 [-0.141, -0.020]* |
+| 8 | NMF3 (1.00) | block | 0.417 | 0.448 | 0.476 | +0.059 [-0.024, +0.144] | +0.031 [-0.228, +0.206] |
+
+### A3. Every component, every k
+
+The "≈ published" column gives the closest published component and its cosine.
+
+**16S k = 3**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | event-date | 0.748 | 0.560 | 0.744 | -0.005 [-0.028, +0.018] | -0.188 [-0.236, -0.140]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | cruise | 0.690 | 0.541 | 0.731 | +0.041 [+0.004, +0.081]* | -0.149 [-0.218, -0.077]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | block | 0.635 | 0.544 | 0.654 | +0.019 [-0.022, +0.059] | -0.091 [-0.188, +0.005] |
+| NMF2 | NMF2 Prochlorococcus offshore (0.99) | event-date | 0.787 | 0.634 | 0.775 | -0.012 [-0.037, +0.012] | -0.153 [-0.204, -0.102]* |
+| NMF2 | NMF2 Prochlorococcus offshore (0.99) | cruise | 0.729 | 0.613 | 0.765 | +0.036 [+0.001, +0.071]* | -0.116 [-0.184, -0.055]* |
+| NMF2 | NMF2 Prochlorococcus offshore (0.99) | block | 0.616 | 0.635 | 0.684 | +0.067 [+0.019, +0.118]* | +0.019 [-0.121, +0.184] |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.83) | event-date | 0.814 | 0.542 | 0.793 | -0.021 [-0.033, -0.009]* | -0.273 [-0.323, -0.223]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.83) | cruise | 0.791 | 0.524 | 0.769 | -0.022 [-0.041, -0.007]* | -0.267 [-0.302, -0.231]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.83) | block | 0.784 | 0.522 | 0.761 | -0.023 [-0.050, -0.003]* | -0.262 [-0.377, -0.188]* |
+
+**16S k = 4**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | event-date | 0.735 | 0.554 | 0.727 | -0.008 [-0.034, +0.017] | -0.181 [-0.229, -0.134]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | cruise | 0.687 | 0.532 | 0.707 | +0.020 [-0.023, +0.069] | -0.155 [-0.227, -0.082]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (0.94) | block | 0.628 | 0.541 | 0.667 | +0.039 [-0.008, +0.089] | -0.088 [-0.179, +0.001] |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | event-date | 0.763 | 0.613 | 0.756 | -0.008 [-0.034, +0.020] | -0.150 [-0.204, -0.098]* |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | cruise | 0.699 | 0.583 | 0.742 | +0.042 [+0.003, +0.082]* | -0.116 [-0.190, -0.051]* |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | block | 0.613 | 0.615 | 0.661 | +0.049 [+0.010, +0.089]* | +0.002 [-0.145, +0.153] |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.85) | event-date | 0.840 | 0.643 | 0.806 | -0.034 [-0.057, -0.013]* | -0.197 [-0.246, -0.153]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.85) | cruise | 0.813 | 0.609 | 0.782 | -0.031 [-0.064, -0.000]* | -0.204 [-0.262, -0.146]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.85) | block | 0.778 | 0.642 | 0.786 | +0.008 [-0.036, +0.090] | -0.136 [-0.208, -0.041]* |
+| NMF4 | NMF3 Cyanobacteria–Rhodobacter mixed (0.96) | event-date | 0.718 | 0.250 | 0.671 | -0.047 [-0.077, -0.020]* | -0.468 [-0.539, -0.398]* |
+| NMF4 | NMF3 Cyanobacteria–Rhodobacter mixed (0.96) | cruise | 0.702 | 0.165 | 0.639 | -0.062 [-0.095, -0.033]* | -0.536 [-0.690, -0.413]* |
+| NMF4 | NMF3 Cyanobacteria–Rhodobacter mixed (0.96) | block | 0.594 | 0.206 | 0.523 | -0.070 [-0.104, -0.030]* | -0.388 [-0.473, -0.277]* |
+
+**16S k = 5**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | event-date | 0.737 | 0.151 | 0.695 | -0.043 [-0.070, -0.018]* | -0.586 [-0.656, -0.518]* |
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | cruise | 0.730 | 0.075 | 0.665 | -0.065 [-0.090, -0.042]* | -0.655 [-0.850, -0.509]* |
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | block | 0.510 | 0.071 | 0.437 | -0.073 [-0.113, -0.028]* | -0.440 [-0.556, -0.310]* |
+| NMF2 | NMF6 Picochlorum–SAR324 subsurface (0.92) | event-date | 0.701 | 0.534 | 0.672 | -0.029 [-0.060, +0.002] | -0.167 [-0.219, -0.116]* |
+| NMF2 | NMF6 Picochlorum–SAR324 subsurface (0.92) | cruise | 0.634 | 0.508 | 0.634 | -0.000 [-0.058, +0.059] | -0.127 [-0.216, -0.042]* |
+| NMF2 | NMF6 Picochlorum–SAR324 subsurface (0.92) | block | 0.662 | 0.543 | 0.666 | +0.004 [-0.047, +0.057] | -0.119 [-0.195, -0.046]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.84) | event-date | 0.804 | 0.553 | 0.764 | -0.040 [-0.068, -0.015]* | -0.251 [-0.304, -0.202]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.84) | cruise | 0.779 | 0.534 | 0.758 | -0.022 [-0.049, +0.004] | -0.245 [-0.300, -0.189]* |
+| NMF3 | NMF5 SAR11–AEGEAN oligotrophic (0.84) | block | 0.701 | 0.521 | 0.713 | +0.011 [-0.054, +0.140] | -0.180 [-0.285, +0.000] |
+| NMF4 | NMF2 Prochlorococcus offshore (1.00) | event-date | 0.763 | 0.613 | 0.755 | -0.008 [-0.035, +0.020] | -0.149 [-0.205, -0.095]* |
+| NMF4 | NMF2 Prochlorococcus offshore (1.00) | cruise | 0.696 | 0.585 | 0.742 | +0.046 [+0.005, +0.088]* | -0.110 [-0.181, -0.048]* |
+| NMF4 | NMF2 Prochlorococcus offshore (1.00) | block | 0.612 | 0.614 | 0.663 | +0.050 [+0.008, +0.097]* | +0.001 [-0.150, +0.170] |
+| NMF5 | NMF4 Phytoplankton-associated productive (0.83) | event-date | 0.817 | 0.577 | 0.755 | -0.061 [-0.088, -0.039]* | -0.240 [-0.311, -0.186]* |
+| NMF5 | NMF4 Phytoplankton-associated productive (0.83) | cruise | 0.697 | 0.529 | 0.687 | -0.010 [-0.055, +0.043] | -0.168 [-0.265, -0.068]* |
+| NMF5 | NMF4 Phytoplankton-associated productive (0.83) | block | 0.821 | 0.654 | 0.786 | -0.035 [-0.058, -0.010]* | -0.166 [-0.211, -0.125]* |
+
+**16S k = 6**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | event-date | 0.746 | 0.160 | 0.704 | -0.042 [-0.067, -0.020]* | -0.586 [-0.659, -0.514]* |
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | cruise | 0.747 | 0.083 | 0.680 | -0.067 [-0.092, -0.044]* | -0.664 [-0.880, -0.507]* |
+| NMF1 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | block | 0.508 | 0.095 | 0.457 | -0.051 [-0.079, -0.001]* | -0.413 [-0.523, -0.278]* |
+| NMF2 | NMF4 Phytoplankton-associated productive (0.92) | event-date | 0.774 | 0.514 | 0.707 | -0.068 [-0.116, -0.026]* | -0.261 [-0.351, -0.183]* |
+| NMF2 | NMF4 Phytoplankton-associated productive (0.92) | cruise | 0.703 | 0.444 | 0.614 | -0.090 [-0.158, -0.018]* | -0.259 [-0.393, -0.134]* |
+| NMF2 | NMF4 Phytoplankton-associated productive (0.92) | block | 0.799 | 0.610 | 0.760 | -0.039 [-0.074, +0.009] | -0.189 [-0.245, -0.125]* |
+| NMF3 | NMF6 Picochlorum–SAR324 subsurface (1.00) | event-date | 0.752 | 0.411 | 0.675 | -0.077 [-0.111, -0.042]* | -0.340 [-0.409, -0.282]* |
+| NMF3 | NMF6 Picochlorum–SAR324 subsurface (1.00) | cruise | 0.603 | 0.312 | 0.584 | -0.020 [-0.088, +0.028] | -0.291 [-0.435, -0.203]* |
+| NMF3 | NMF6 Picochlorum–SAR324 subsurface (1.00) | block | 0.761 | 0.463 | 0.693 | -0.068 [-0.104, -0.027]* | -0.298 [-0.355, -0.241]* |
+| NMF4 | NMF1 Synechococcus–SAR11 surface core (0.99) | event-date | 0.767 | 0.491 | 0.713 | -0.053 [-0.080, -0.028]* | -0.275 [-0.332, -0.227]* |
+| NMF4 | NMF1 Synechococcus–SAR11 surface core (0.99) | cruise | 0.691 | 0.396 | 0.660 | -0.032 [-0.087, +0.025] | -0.295 [-0.398, -0.197]* |
+| NMF4 | NMF1 Synechococcus–SAR11 surface core (0.99) | block | 0.767 | 0.520 | 0.705 | -0.062 [-0.086, -0.043]* | -0.247 [-0.296, -0.208]* |
+| NMF5 | NMF7 Cyanobacteria–Flavobacteria productive (0.87) | event-date | 0.727 | 0.455 | 0.654 | -0.073 [-0.108, -0.040]* | -0.272 [-0.327, -0.221]* |
+| NMF5 | NMF7 Cyanobacteria–Flavobacteria productive (0.87) | cruise | 0.663 | 0.435 | 0.611 | -0.052 [-0.100, -0.006]* | -0.228 [-0.304, -0.157]* |
+| NMF5 | NMF7 Cyanobacteria–Flavobacteria productive (0.87) | block | 0.672 | 0.469 | 0.629 | -0.044 [-0.107, +0.036] | -0.203 [-0.293, -0.084]* |
+| NMF6 | NMF2 Prochlorococcus offshore (1.00) | event-date | 0.754 | 0.617 | 0.750 | -0.004 [-0.031, +0.023] | -0.138 [-0.192, -0.084]* |
+| NMF6 | NMF2 Prochlorococcus offshore (1.00) | cruise | 0.676 | 0.594 | 0.734 | +0.057 [+0.015, +0.103]* | -0.082 [-0.159, -0.011]* |
+| NMF6 | NMF2 Prochlorococcus offshore (1.00) | block | 0.606 | 0.612 | 0.655 | +0.049 [+0.010, +0.089]* | +0.007 [-0.146, +0.163] |
+
+**16S k = 7**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (1.00) | event-date | 0.749 | 0.476 | 0.699 | -0.049 [-0.074, -0.026]* | -0.272 [-0.327, -0.225]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (1.00) | cruise | 0.676 | 0.375 | 0.645 | -0.031 [-0.081, +0.016] | -0.301 [-0.392, -0.221]* |
+| NMF1 | NMF1 Synechococcus–SAR11 surface core (1.00) | block | 0.752 | 0.505 | 0.697 | -0.055 [-0.076, -0.037]* | -0.247 [-0.294, -0.208]* |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | event-date | 0.761 | 0.616 | 0.754 | -0.007 [-0.034, +0.022] | -0.145 [-0.200, -0.090]* |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | cruise | 0.682 | 0.590 | 0.738 | +0.057 [+0.011, +0.107]* | -0.091 [-0.166, -0.019]* |
+| NMF2 | NMF2 Prochlorococcus offshore (1.00) | block | 0.597 | 0.619 | 0.653 | +0.057 [+0.018, +0.092]* | +0.022 [-0.137, +0.187] |
+| NMF3 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | event-date | 0.740 | 0.136 | 0.696 | -0.044 [-0.071, -0.019]* | -0.604 [-0.678, -0.535]* |
+| NMF3 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | cruise | 0.747 | 0.073 | 0.680 | -0.067 [-0.095, -0.042]* | -0.674 [-0.889, -0.520]* |
+| NMF3 | NMF3 Cyanobacteria–Rhodobacter mixed (1.00) | block | 0.510 | 0.050 | 0.437 | -0.073 [-0.103, -0.036]* | -0.460 [-0.603, -0.307]* |
+| NMF4 | NMF4 Phytoplankton-associated productive (1.00) | event-date | 0.753 | 0.412 | 0.672 | -0.081 [-0.123, -0.042]* | -0.341 [-0.438, -0.259]* |
+| NMF4 | NMF4 Phytoplankton-associated productive (1.00) | cruise | 0.665 | 0.342 | 0.582 | -0.084 [-0.173, -0.006]* | -0.323 [-0.520, -0.164]* |
+| NMF4 | NMF4 Phytoplankton-associated productive (1.00) | block | 0.827 | 0.555 | 0.761 | -0.065 [-0.097, -0.034]* | -0.271 [-0.323, -0.218]* |
+| NMF5 | NMF5 SAR11–AEGEAN oligotrophic (1.00) | event-date | 0.762 | 0.497 | 0.676 | -0.086 [-0.115, -0.059]* | -0.266 [-0.318, -0.216]* |
+| NMF5 | NMF5 SAR11–AEGEAN oligotrophic (1.00) | cruise | 0.728 | 0.481 | 0.656 | -0.072 [-0.116, -0.032]* | -0.247 [-0.316, -0.184]* |
+| NMF5 | NMF5 SAR11–AEGEAN oligotrophic (1.00) | block | 0.626 | 0.484 | 0.625 | -0.001 [-0.104, +0.189] | -0.142 [-0.294, +0.163] |
+| NMF6 | NMF6 Picochlorum–SAR324 subsurface (1.00) | event-date | 0.747 | 0.384 | 0.666 | -0.081 [-0.116, -0.045]* | -0.363 [-0.429, -0.307]* |
+| NMF6 | NMF6 Picochlorum–SAR324 subsurface (1.00) | cruise | 0.585 | 0.299 | 0.557 | -0.028 [-0.104, +0.025] | -0.287 [-0.434, -0.191]* |
+| NMF6 | NMF6 Picochlorum–SAR324 subsurface (1.00) | block | 0.754 | 0.442 | 0.683 | -0.071 [-0.106, -0.036]* | -0.311 [-0.367, -0.256]* |
+| NMF7 | NMF7 Cyanobacteria–Flavobacteria productive (1.00) | event-date | 0.549 | 0.300 | 0.436 | -0.114 [-0.153, -0.071]* | -0.249 [-0.304, -0.188]* |
+| NMF7 | NMF7 Cyanobacteria–Flavobacteria productive (1.00) | cruise | 0.369 | 0.231 | 0.301 | -0.068 [-0.128, -0.009]* | -0.138 [-0.242, -0.038]* |
+| NMF7 | NMF7 Cyanobacteria–Flavobacteria productive (1.00) | block | 0.599 | 0.356 | 0.486 | -0.112 [-0.150, -0.079]* | -0.243 [-0.304, -0.189]* |
+
+**18S k = 3**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF2 Picoeukaryote–copepod mixed (0.90) | event-date | 0.796 | 0.594 | 0.759 | -0.037 [-0.052, -0.021]* | -0.202 [-0.242, -0.163]* |
+| NMF1 | NMF2 Picoeukaryote–copepod mixed (0.90) | cruise | 0.768 | 0.585 | 0.740 | -0.028 [-0.053, -0.004]* | -0.183 [-0.242, -0.125]* |
+| NMF1 | NMF2 Picoeukaryote–copepod mixed (0.90) | block | 0.710 | 0.588 | 0.725 | +0.016 [-0.023, +0.083] | -0.122 [-0.203, -0.019]* |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.90) | event-date | 0.753 | 0.593 | 0.722 | -0.031 [-0.060, +0.001] | -0.160 [-0.214, -0.108]* |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.90) | cruise | 0.673 | 0.588 | 0.700 | +0.027 [-0.012, +0.077] | -0.085 [-0.158, -0.003]* |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.90) | block | 0.694 | 0.579 | 0.685 | -0.009 [-0.076, +0.075] | -0.115 [-0.267, +0.046] |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.90) | event-date | 0.551 | 0.333 | 0.514 | -0.037 [-0.082, +0.013] | -0.218 [-0.283, -0.156]* |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.90) | cruise | 0.467 | 0.252 | 0.472 | +0.006 [-0.068, +0.067] | -0.214 [-0.315, -0.137]* |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.90) | block | 0.558 | 0.344 | 0.504 | -0.054 [-0.095, -0.013]* | -0.214 [-0.272, -0.159]* |
+
+**18S k = 4**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF3 Dinoflagellate–copepod (0.93) | event-date | 0.739 | 0.589 | 0.724 | -0.015 [-0.045, +0.019] | -0.150 [-0.205, -0.094]* |
+| NMF1 | NMF3 Dinoflagellate–copepod (0.93) | cruise | 0.659 | 0.592 | 0.694 | +0.034 [-0.010, +0.092] | -0.067 [-0.143, +0.021] |
+| NMF1 | NMF3 Dinoflagellate–copepod (0.93) | block | 0.562 | 0.571 | 0.645 | +0.083 [-0.013, +0.171] | +0.009 [-0.194, +0.194] |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (0.88) | event-date | 0.797 | 0.557 | 0.763 | -0.034 [-0.050, -0.019]* | -0.240 [-0.282, -0.199]* |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (0.88) | cruise | 0.775 | 0.543 | 0.744 | -0.031 [-0.049, -0.013]* | -0.231 [-0.286, -0.175]* |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (0.88) | block | 0.688 | 0.516 | 0.711 | +0.023 [-0.005, +0.067] | -0.172 [-0.261, -0.069]* |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.95) | event-date | 0.552 | 0.290 | 0.500 | -0.052 [-0.094, -0.010]* | -0.262 [-0.335, -0.197]* |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.95) | cruise | 0.474 | 0.148 | 0.426 | -0.047 [-0.120, +0.000] | -0.326 [-0.472, -0.231]* |
+| NMF3 | NMF1 Paracalanus–Oithona zooplankton (0.95) | block | 0.583 | 0.354 | 0.514 | -0.068 [-0.104, -0.035]* | -0.228 [-0.282, -0.175]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.82) | event-date | 0.716 | 0.507 | 0.677 | -0.039 [-0.064, -0.014]* | -0.210 [-0.257, -0.166]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.82) | cruise | 0.648 | 0.457 | 0.628 | -0.021 [-0.066, +0.027] | -0.191 [-0.253, -0.126]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.82) | block | 0.702 | 0.518 | 0.685 | -0.017 [-0.049, +0.015] | -0.184 [-0.250, -0.129]* |
+
+**18S k = 5**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF4 Productive protist mixed (0.89) | event-date | 0.703 | 0.346 | 0.635 | -0.068 [-0.103, -0.032]* | -0.358 [-0.434, -0.285]* |
+| NMF1 | NMF4 Productive protist mixed (0.89) | cruise | 0.670 | 0.297 | 0.606 | -0.064 [-0.108, -0.016]* | -0.372 [-0.468, -0.276]* |
+| NMF1 | NMF4 Productive protist mixed (0.89) | block | 0.647 | 0.305 | 0.496 | -0.151 [-0.195, -0.104]* | -0.342 [-0.436, -0.262]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.89) | event-date | 0.719 | 0.474 | 0.673 | -0.045 [-0.071, -0.021]* | -0.244 [-0.295, -0.199]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.89) | cruise | 0.649 | 0.399 | 0.610 | -0.039 [-0.083, +0.007] | -0.250 [-0.338, -0.167]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.89) | block | 0.708 | 0.491 | 0.686 | -0.022 [-0.062, +0.025] | -0.217 [-0.294, -0.141]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.97) | event-date | 0.773 | 0.440 | 0.709 | -0.065 [-0.090, -0.040]* | -0.333 [-0.383, -0.288]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.97) | cruise | 0.758 | 0.393 | 0.675 | -0.083 [-0.116, -0.055]* | -0.365 [-0.432, -0.304]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.97) | block | 0.659 | 0.396 | 0.607 | -0.051 [-0.120, +0.050] | -0.263 [-0.377, -0.113]* |
+| NMF4 | NMF3 Dinoflagellate–copepod (0.94) | event-date | 0.743 | 0.597 | 0.725 | -0.018 [-0.048, +0.014] | -0.146 [-0.200, -0.090]* |
+| NMF4 | NMF3 Dinoflagellate–copepod (0.94) | cruise | 0.644 | 0.586 | 0.696 | +0.052 [+0.009, +0.105]* | -0.058 [-0.134, +0.021] |
+| NMF4 | NMF3 Dinoflagellate–copepod (0.94) | block | 0.547 | 0.567 | 0.629 | +0.083 [-0.013, +0.175] | +0.021 [-0.199, +0.233] |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (0.96) | event-date | 0.522 | 0.277 | 0.489 | -0.033 [-0.081, +0.016] | -0.245 [-0.321, -0.177]* |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (0.96) | cruise | 0.430 | 0.144 | 0.433 | +0.003 [-0.068, +0.053] | -0.286 [-0.413, -0.195]* |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (0.96) | block | 0.596 | 0.341 | 0.535 | -0.061 [-0.100, -0.023]* | -0.255 [-0.311, -0.209]* |
+
+**18S k = 6**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF4 Productive protist mixed (0.88) | event-date | 0.703 | 0.344 | 0.629 | -0.073 [-0.110, -0.036]* | -0.359 [-0.432, -0.289]* |
+| NMF1 | NMF4 Productive protist mixed (0.88) | cruise | 0.667 | 0.313 | 0.605 | -0.062 [-0.105, -0.017]* | -0.354 [-0.446, -0.260]* |
+| NMF1 | NMF4 Productive protist mixed (0.88) | block | 0.654 | 0.319 | 0.474 | -0.180 [-0.226, -0.131]* | -0.335 [-0.426, -0.254]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.88) | event-date | 0.735 | 0.499 | 0.664 | -0.071 [-0.105, -0.039]* | -0.235 [-0.294, -0.182]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.88) | cruise | 0.610 | 0.441 | 0.571 | -0.040 [-0.085, +0.007] | -0.170 [-0.253, -0.093]* |
+| NMF2 | NMF5 Picochlorophyte–Karenia (0.88) | block | 0.742 | 0.537 | 0.680 | -0.062 [-0.102, -0.019]* | -0.205 [-0.277, -0.133]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.96) | event-date | 0.766 | 0.416 | 0.696 | -0.070 [-0.096, -0.047]* | -0.351 [-0.401, -0.303]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.96) | cruise | 0.749 | 0.378 | 0.665 | -0.084 [-0.117, -0.056]* | -0.370 [-0.435, -0.311]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (0.96) | block | 0.631 | 0.360 | 0.597 | -0.034 [-0.099, +0.068] | -0.272 [-0.398, -0.104]* |
+| NMF4 | NMF7 Temora–Oikopleura zooplankton (0.96) | event-date | 0.479 | 0.363 | 0.443 | -0.036 [-0.072, -0.002]* | -0.116 [-0.161, -0.073]* |
+| NMF4 | NMF7 Temora–Oikopleura zooplankton (0.96) | cruise | 0.345 | 0.313 | 0.384 | +0.039 [-0.020, +0.107] | -0.032 [-0.109, +0.061] |
+| NMF4 | NMF7 Temora–Oikopleura zooplankton (0.96) | block | 0.518 | 0.389 | 0.469 | -0.049 [-0.089, -0.009]* | -0.129 [-0.186, -0.076]* |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (1.00) | event-date | 0.465 | 0.216 | 0.446 | -0.019 [-0.064, +0.028] | -0.249 [-0.329, -0.173]* |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (1.00) | cruise | 0.417 | 0.067 | 0.376 | -0.040 [-0.096, -0.002]* | -0.349 [-0.498, -0.249]* |
+| NMF5 | NMF1 Paracalanus–Oithona zooplankton (1.00) | block | 0.529 | 0.306 | 0.497 | -0.032 [-0.073, +0.007] | -0.223 [-0.281, -0.170]* |
+| NMF6 | NMF3 Dinoflagellate–copepod (0.95) | event-date | 0.731 | 0.585 | 0.721 | -0.010 [-0.039, +0.022] | -0.145 [-0.202, -0.087]* |
+| NMF6 | NMF3 Dinoflagellate–copepod (0.95) | cruise | 0.640 | 0.584 | 0.696 | +0.055 [+0.015, +0.108]* | -0.056 [-0.127, +0.018] |
+| NMF6 | NMF3 Dinoflagellate–copepod (0.95) | block | 0.543 | 0.550 | 0.606 | +0.063 [-0.014, +0.134] | +0.006 [-0.209, +0.200] |
+
+**18S k = 7**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | event-date | 0.480 | 0.236 | 0.471 | -0.009 [-0.056, +0.039] | -0.243 [-0.322, -0.170]* |
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | cruise | 0.427 | 0.083 | 0.412 | -0.015 [-0.072, +0.027] | -0.344 [-0.491, -0.242]* |
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | block | 0.554 | 0.310 | 0.518 | -0.036 [-0.075, +0.003] | -0.244 [-0.300, -0.191]* |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.95) | event-date | 0.727 | 0.577 | 0.715 | -0.012 [-0.041, +0.018] | -0.150 [-0.208, -0.092]* |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.95) | cruise | 0.627 | 0.574 | 0.685 | +0.058 [+0.015, +0.105]* | -0.053 [-0.129, +0.022] |
+| NMF2 | NMF3 Dinoflagellate–copepod (0.95) | block | 0.529 | 0.543 | 0.596 | +0.067 [-0.021, +0.145] | +0.014 [-0.226, +0.223] |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (1.00) | event-date | 0.761 | 0.430 | 0.681 | -0.079 [-0.120, -0.039]* | -0.331 [-0.393, -0.279]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (1.00) | cruise | 0.720 | 0.370 | 0.625 | -0.095 [-0.154, -0.050]* | -0.350 [-0.441, -0.280]* |
+| NMF3 | NMF2 Picoeukaryote–copepod mixed (1.00) | block | 0.650 | 0.407 | 0.603 | -0.047 [-0.132, +0.099] | -0.243 [-0.370, -0.038]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.90) | event-date | 0.728 | 0.490 | 0.649 | -0.079 [-0.115, -0.045]* | -0.238 [-0.296, -0.186]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.90) | cruise | 0.609 | 0.429 | 0.566 | -0.043 [-0.094, +0.008] | -0.180 [-0.268, -0.098]* |
+| NMF4 | NMF5 Picochlorophyte–Karenia (0.90) | block | 0.735 | 0.524 | 0.677 | -0.058 [-0.096, -0.017]* | -0.211 [-0.283, -0.140]* |
+| NMF5 | NMF7 Temora–Oikopleura zooplankton (0.98) | event-date | 0.410 | 0.302 | 0.383 | -0.027 [-0.061, +0.009] | -0.108 [-0.154, -0.064]* |
+| NMF5 | NMF7 Temora–Oikopleura zooplankton (0.98) | cruise | 0.271 | 0.266 | 0.314 | +0.043 [-0.016, +0.112] | -0.006 [-0.085, +0.090] |
+| NMF5 | NMF7 Temora–Oikopleura zooplankton (0.98) | block | 0.476 | 0.335 | 0.413 | -0.063 [-0.102, -0.025]* | -0.140 [-0.194, -0.091]* |
+| NMF6 | NMF4 Productive protist mixed (1.00) | event-date | 0.724 | 0.215 | 0.679 | -0.046 [-0.069, -0.022]* | -0.510 [-0.585, -0.431]* |
+| NMF6 | NMF4 Productive protist mixed (1.00) | cruise | 0.712 | 0.133 | 0.660 | -0.052 [-0.082, -0.025]* | -0.579 [-0.799, -0.428]* |
+| NMF6 | NMF4 Productive protist mixed (1.00) | block | 0.512 | 0.119 | 0.330 | -0.182 [-0.292, -0.114]* | -0.394 [-0.528, -0.253]* |
+| NMF7 | NMF6 Copepod–diatom grazer (0.99) | event-date | 0.707 | 0.461 | 0.614 | -0.092 [-0.138, -0.040]* | -0.245 [-0.329, -0.164]* |
+| NMF7 | NMF6 Copepod–diatom grazer (0.99) | cruise | 0.646 | 0.468 | 0.606 | -0.040 [-0.124, +0.043] | -0.177 [-0.300, -0.061]* |
+| NMF7 | NMF6 Copepod–diatom grazer (0.99) | block | 0.686 | 0.495 | 0.620 | -0.065 [-0.105, -0.012]* | -0.190 [-0.253, -0.116]* |
+
+**18S k = 8**
+
+| comp | ≈ published (cos) | scheme | metadata | Granite | md+Granite | md+G − md | G − md |
+|---|---|---|---|---|---|---|---|
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | event-date | 0.479 | 0.233 | 0.461 | -0.017 [-0.065, +0.032] | -0.246 [-0.325, -0.172]* |
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | cruise | 0.439 | 0.079 | 0.407 | -0.032 [-0.090, +0.008] | -0.360 [-0.502, -0.263]* |
+| NMF1 | NMF1 Paracalanus–Oithona zooplankton (1.00) | block | 0.546 | 0.309 | 0.515 | -0.031 [-0.070, +0.008] | -0.237 [-0.296, -0.184]* |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (1.00) | event-date | 0.766 | 0.451 | 0.696 | -0.070 [-0.114, -0.025]* | -0.315 [-0.375, -0.264]* |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (1.00) | cruise | 0.729 | 0.405 | 0.643 | -0.087 [-0.149, -0.041]* | -0.324 [-0.425, -0.250]* |
+| NMF2 | NMF2 Picoeukaryote–copepod mixed (1.00) | block | 0.679 | 0.449 | 0.637 | -0.042 [-0.121, +0.087] | -0.230 [-0.353, -0.043]* |
+| NMF3 | NMF3 Dinoflagellate–copepod (1.00) | event-date | 0.642 | 0.495 | 0.638 | -0.004 [-0.036, +0.033] | -0.146 [-0.207, -0.078]* |
+| NMF3 | NMF3 Dinoflagellate–copepod (1.00) | cruise | 0.575 | 0.495 | 0.621 | +0.046 [+0.016, +0.081]* | -0.080 [-0.141, -0.020]* |
+| NMF3 | NMF3 Dinoflagellate–copepod (1.00) | block | 0.417 | 0.448 | 0.476 | +0.059 [-0.024, +0.144] | +0.031 [-0.228, +0.206] |
+| NMF4 | NMF4 Productive protist mixed (1.00) | event-date | 0.729 | 0.189 | 0.682 | -0.047 [-0.067, -0.027]* | -0.540 [-0.614, -0.464]* |
+| NMF4 | NMF4 Productive protist mixed (1.00) | cruise | 0.716 | 0.105 | 0.669 | -0.048 [-0.077, -0.022]* | -0.611 [-0.840, -0.455]* |
+| NMF4 | NMF4 Productive protist mixed (1.00) | block | 0.495 | 0.098 | 0.314 | -0.182 [-0.304, -0.117]* | -0.397 [-0.524, -0.249]* |
+| NMF5 | NMF5 Picochlorophyte–Karenia (1.00) | event-date | 0.665 | 0.340 | 0.620 | -0.045 [-0.080, -0.011]* | -0.325 [-0.406, -0.252]* |
+| NMF5 | NMF5 Picochlorophyte–Karenia (1.00) | cruise | 0.563 | 0.230 | 0.527 | -0.036 [-0.097, +0.020] | -0.333 [-0.475, -0.217]* |
+| NMF5 | NMF5 Picochlorophyte–Karenia (1.00) | block | 0.615 | 0.376 | 0.611 | -0.004 [-0.052, +0.062] | -0.239 [-0.334, -0.121]* |
+| NMF6 | NMF6 Copepod–diatom grazer (1.00) | event-date | 0.720 | 0.469 | 0.605 | -0.115 [-0.172, -0.061]* | -0.251 [-0.337, -0.172]* |
+| NMF6 | NMF6 Copepod–diatom grazer (1.00) | cruise | 0.638 | 0.439 | 0.571 | -0.066 [-0.168, +0.027] | -0.198 [-0.336, -0.076]* |
+| NMF6 | NMF6 Copepod–diatom grazer (1.00) | block | 0.690 | 0.487 | 0.623 | -0.067 [-0.112, -0.003]* | -0.203 [-0.277, -0.115]* |
+| NMF7 | NMF7 Temora–Oikopleura zooplankton (1.00) | event-date | 0.355 | 0.255 | 0.327 | -0.027 [-0.060, +0.008] | -0.100 [-0.146, -0.053]* |
+| NMF7 | NMF7 Temora–Oikopleura zooplankton (1.00) | cruise | 0.222 | 0.201 | 0.243 | +0.021 [-0.029, +0.081] | -0.021 [-0.098, +0.062] |
+| NMF7 | NMF7 Temora–Oikopleura zooplankton (1.00) | block | 0.434 | 0.292 | 0.369 | -0.065 [-0.103, -0.029]* | -0.142 [-0.194, -0.089]* |
+| NMF8 | NMF8 Clausocalanus–Bathycoccus offshore copepod (1.00) | event-date | 0.709 | 0.482 | 0.628 | -0.082 [-0.128, -0.043]* | -0.227 [-0.293, -0.163]* |
+| NMF8 | NMF8 Clausocalanus–Bathycoccus offshore copepod (1.00) | cruise | 0.636 | 0.443 | 0.565 | -0.071 [-0.117, -0.024]* | -0.193 [-0.283, -0.104]* |
+| NMF8 | NMF8 Clausocalanus–Bathycoccus offshore copepod (1.00) | block | 0.728 | 0.506 | 0.646 | -0.082 [-0.121, -0.045]* | -0.223 [-0.280, -0.172]* |
+
