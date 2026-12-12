@@ -542,10 +542,11 @@ def fig7() -> None:
     comp = pd.read_csv(CLUSTER_CV / "components_by_k_bootstrap.csv")
     summ = pd.read_csv(CLUSTER_CV / "summary_by_k.csv")
     tabs = {a: cv_table(a) for a in CV_FILES}
-    fig = plt.figure(figsize=(7.2, 9.0))
-    outer = fig.add_gridspec(2, 1, height_ratios=[1.0, 0.92], hspace=0.30)
+    fig = plt.figure(figsize=(7.2, 9.6))
+    outer = fig.add_gridspec(2, 1, height_ratios=[1.0, 1.05], hspace=0.28)
     top = outer[0].subgridspec(1, 2, wspace=1.3)
     bottom = outer[1].subgridspec(1, 2, width_ratios=[1.25, 1.0], wspace=0.62)
+    right = bottom[0, 1].subgridspec(2, 1, height_ratios=[1.0, 0.72], hspace=0.95)
     pub = {a: comp[(comp.assay == PUB_K[a][0]) & (comp.k == PUB_K[a][1])] for a in CV_FILES}
     gr = pd.concat([d[d.scheme == bar_scheme] for d in pub.values()]).granite
     xmax = max(0.7, gr.max() + 0.08)
@@ -620,7 +621,7 @@ def fig7() -> None:
     axc.legend(handles=leg, loc="upper left", frameon=False, fontsize=6.3, handletextpad=0.2, ncol=2, borderaxespad=0.1)
 
     # d: metadata vs metadata + Granite for the two Granite-gain communities
-    axd = fig.add_subplot(bottom[0, 1])
+    axd = fig.add_subplot(right[0, 0])
     ypos, labels, y, groups = [], [], 0.0, []
     for analysis, t in GRANITE_GAIN:
         d = pub[analysis].set_index(["target", "scheme"])
@@ -634,8 +635,8 @@ def fig7() -> None:
             axd.scatter([r.metadata], [-y], s=26, color="#2a78d6", edgecolors="white", linewidths=0.5, zorder=3)
             axd.scatter([r.metadata_plus_granite], [-y], s=26, color="#eb6834" if sig else "#c9c8c2",
                         edgecolors="white", linewidths=0.5, zorder=3)
-            axd.text(0.995, -y, f"{r.mdG_minus_md:+.3f}\n[{r.mdG_minus_md_lo:+.3f}, {r.mdG_minus_md_hi:+.3f}]",
-                     transform=axd.get_yaxis_transform(), ha="right", va="center", fontsize=5.2,
+            axd.text(0.995, -y, f"Δ {r.mdG_minus_md:+.3f}",
+                     transform=axd.get_yaxis_transform(), ha="right", va="center", fontsize=5.8,
                      color=pfs.INK if sig else pfs.INK_MUTED, fontweight="bold" if sig else "normal")
             ypos.append(-y); labels.append(proto_short[key]); ys.append(-y)
             y += 1
@@ -660,9 +661,31 @@ def fig7() -> None:
                   label="Metadata + Granite (gain, 95% CI > 0)"),
            Line2D([0], [0], marker="o", ls="", markersize=4.5, color="#c9c8c2", markeredgecolor="white",
                   label="Metadata + Granite (CI includes 0)")]
-    axd.legend(handles=leg, loc="upper center", bbox_to_anchor=(0.45, -0.13), frameon=False, fontsize=6, ncol=1,
+    axd.legend(handles=leg, loc="upper center", bbox_to_anchor=(0.45, -0.36), frameon=False, fontsize=5.8, ncol=1,
                handletextpad=0.2, borderaxespad=0)
-    for ax, letter in zip([*axes_ab, axc, axd], "abcd"):
+
+    # e: mean R² over components as k decreases (spatial-block CV); Granite only vs metadata
+    axe = fig.add_subplot(right[1, 0])
+    sb = summ[summ.scheme == bar_scheme]
+    for a, ls, mk, lab in [("16s", "-", "o", "16S"), ("18s", (0, (3, 2)), "s", "18S")]:
+        g = sb[sb.assay == a].sort_values("k")
+        for col, c in [("metadata", "#2a78d6"), ("granite", "#eb6834")]:
+            axe.plot(g.k, g[col], color=c, ls=ls, lw=1.3, marker=mk, markersize=3.2, markeredgecolor="white",
+                     markeredgewidth=0.4, zorder=3)
+    axe.set_xlim(8.4, 2.6)  # k decreasing to the right
+    axe.set_xticks(range(3, 9))
+    axe.set_ylim(0.2, 0.72)
+    axe.yaxis.set_major_locator(mpl.ticker.MultipleLocator(0.1))
+    axe.grid(axis="y", color="#eeeeea", lw=0.5)
+    axe.set_axisbelow(True)
+    axe.set_xlabel("Number of NMF components (k)")
+    axe.set_ylabel("Mean R², spatial-block CV", fontsize=6.3)
+    leg = [Line2D([0], [0], color="#2a78d6", lw=1.3, label="Metadata"), Line2D([0], [0], color="#eb6834", lw=1.3, label="Granite only"),
+           Line2D([0], [0], color=pfs.INK_SECONDARY, lw=1.1, marker="o", markersize=3, label="16S"),
+           Line2D([0], [0], color=pfs.INK_SECONDARY, lw=1.1, ls=(0, (3, 2)), marker="s", markersize=3, label="18S")]
+    axe.legend(handles=leg, loc="lower center", frameon=False, fontsize=5.6, ncol=4, handlelength=1.6, handletextpad=0.3,
+               columnspacing=0.7, borderaxespad=0.1)
+    for ax, letter in zip([*axes_ab, axc, axd, axe], "abcde"):
         panel_letter(fig, ax, letter)
     save(fig, "Figure 7")
 
