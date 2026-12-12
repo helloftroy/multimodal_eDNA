@@ -58,12 +58,50 @@ Last updated: 2026-12-12.
 
 ### 2.2 Results
 
-*Pending: the full run (100 starts × k 3–10 × 2 assays) is in progress.*
+This section covers 100 random starts per k, for k = 3–10, in both assays: 1,600 fits in total, run on 2026-12-12. The source is `nmf_stability_summary.csv` and `nmf_stability_components.csv`.
 
-**Pilot (16S, 6 random starts at k = 3 and k = 7):**
-- Every start reached the same reconstruction error (k = 7: 18.1951, identical to the 4th decimal).
-- Every component matched the published nndsvda k = 7 solution with cosine 1.0000.
-- After scale normalization, scores matched within 0.001, and cophenetic correlation and dispersion were both 1.000.
+In the table, "error spread" is the SD of the reconstruction error across runs. "Stable components" counts components with cosine ≥ 0.9 to the reference solution in ≥ 90% of runs.
+
+| assay | k | cophenetic | dispersion | stable components | worst component: share of runs ≥ 0.9 | error spread (SD) |
+|---|---|---|---|---|---|---|
+| 16S | 3 | 1.000 | 1.000 | 3/3 | 1.00 | 0 |
+| 16S | 4 | 1.000 | 0.999 | 4/4 | 1.00 | 0 |
+| 16S | 5 | 1.000 | 0.999 | 5/5 | 1.00 | 0 |
+| 16S | 6 | 1.000 | 1.000 | 6/6 | 1.00 | 0 |
+| **16S** | **7** | **1.000** | **1.000** | **7/7** | **1.00** | **0** |
+| 16S | 8 | 0.997 | 0.960 | 7/8 | 0.84 | 0.014 |
+| 16S | 9 | 0.997 | 0.958 | 7/9 | 0.89 | 0.025 |
+| 16S | 10 | 0.980 | 0.914 | 7/10 | 0.41 | 0.022 |
+| 18S | 3 | 1.000 | 1.000 | 3/3 | 1.00 | 0 |
+| 18S | 4 | 1.000 | 0.998 | 4/4 | 1.00 | 0 |
+| 18S | 5 | 0.980 | 0.867 | 2/5 | 0.69 | 0.016 |
+| 18S | 6 | 0.997 | 0.933 | 5/6 | 0.85 | 0.041 |
+| 18S | 7 | 0.976 | 0.928 | 6/7 | 0.40 | 0.002 |
+| **18S** | **8** | **0.978** | **0.922** | **5/8** | **0.66** | **0.007** |
+| 18S | 9 | 0.961 | 0.885 | 5/9 | 0.56 | 0.015 |
+| 18S | 10 | 0.966 | 0.887 | 5/10 | 0.48 | 0.008 |
+
+**16S.**
+- For k = 3–7, every one of the 100 random starts converges to the same solution: identical reconstruction error, matched component cosine 1.000, and cophenetic correlation and dispersion both 1.000.
+- From k = 8 upwards, more than one local optimum appears and at least one component varies between starts.
+- **k = 7 is the largest k with a unique solution, and it is identical to the published nndsvda k = 7 solution** (all 7 components cosine 1.000; `nmf_stability_original_match.csv`). The published 16S solution needs no change.
+
+**18S.**
+- Only k = 3 and 4 have a unique solution.
+- **At k = 8 there are exactly two solutions:**
+  - 66 of 100 starts reach the lower-error one (error 23.980). This is **identical to the published seed_23 k = 8 solution**: all 8 components have cosine ≥ 0.9999.
+  - 34 of 100 reach an alternative (error 23.9945, 0.06% higher; all 34 runs identical to each other).
+- **What differs between the two solutions:**
+  - Published NMF1, NMF3, NMF7 and NMF8 are the same in both (cosine ≥ 0.98).
+  - Published NMF6 (copepod–diatom grazer) has no counterpart in the alternative (best cosine 0.46). Its ASVs are redistributed, mainly into a component that resembles NMF5 (cosine 0.79).
+  - NMF5 (picochlorophyte–*Karenia*, cosine 0.81), NMF4 (productive protist mix, 0.90) and NMF2 (0.92) are partly reshaped.
+- 18S k = 5–7 are no better: k = 5 is bistable (2/5 stable components), k = 6 has four error levels, and at k = 7 one component reaches cosine ≥ 0.9 in only 40% of runs.
+
+**Interpretation for the paper.**
+- **16S k = 7:** the published solution is unique and globally optimal. It is the largest k with that property.
+- **18S k = 8:** the published solution is the best-fitting (global) optimum and the most frequent outcome (66% of random starts). Half of its components (NMF1, 3, 7, 8) are fully reproducible.
+  - Three components (NMF4–6) depend on the start, so their ecological interpretation should be presented with that caveat.
+  - Only k ≤ 4 is fully unique for 18S.
 
 ---
 
