@@ -1,6 +1,6 @@
 # OA pilot: can Granite embeddings predict surface ocean acidification variables?
 
-Short pilot that lives in the multimodal_eDNA repo for now. Data: NOAA OCADS Gulf of Mexico and East Coast
+Short pilot that lives in the multimodal_eDNA repo for now. Plans, decisions and results: [OA_pilot.md](OA_pilot.md). Data: NOAA OCADS Gulf of Mexico and East Coast
 Carbon cruises (GOMECC), surface underway (UW) and shallowest-CTD-bottle samples.
 
 | Cruise | Accession | Dates | Used? |
