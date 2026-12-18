@@ -1,3 +1,4 @@
 data/raw/
 data/*.tgz
 data/oa_gomecc_embeddings/
+results/predictions_cv*.csv
