@@ -250,6 +250,19 @@ Raw bands, SST alone, position and granite + position also fail to transfer: mos
   samples, so read it together with Spearman.
 - Conclusion unchanged: averaging tiles helps salinity a little and the carbonate targets not at all.
 
+### R5. Same test on ocean_ecology_foundation_model (requested 2026-12-17, pending)
+
+ocean_ecology_foundation_model is a 4-sensor model, currently pretrained on Florida only; it beat
+Granite on eDNA. Its imagery starts in 2018, so only GOMECC-4 qualifies.
+
+The request is in `~/multimodal_seusmbol/OA_pilot_oefm_request.md`, with the points in
+`OA_pilot_oefm_points.csv`, outside this repo:
+- Tier 1: 71 GOMECC-4 samples inside its pilot regions (11 days), from existing imagery.
+- Tier 2: the other 193 GOMECC-4 samples, if Gulf corridors can be added.
+- Tier 3 (optional): GOMECC-3, which would need 2017 imagery.
+
+When the embeddings are back, both models will be scored on the same samples.
+
 ### Verdict and next steps
 
 **Is surface OA predictable from Granite at all?**
