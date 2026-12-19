@@ -25,8 +25,14 @@ R^2 is relative to the test fold's own mean, so a model no better than the train
 from __future__ import annotations
 
 import argparse
+import os
 import warnings
 from pathlib import Path
+
+# Cap BLAS/OpenMP threads before numpy loads: uncapped, the runs spent ~5x more time in the kernel
+# than in user code (thread over-subscription) and heated the laptop.
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ.setdefault(_v, "4")
 
 import numpy as np
 import pandas as pd
@@ -80,10 +86,29 @@ def features(oa: pd.DataFrame, bgs_root: Path, tile_mode: str) -> pd.DataFrame:
                          **{f"g{i:03d}": v for i, v in enumerate(vec)}, **{f"r_{c}": v for c, v in zip(raw_cols, rv)}})
     f = pd.DataFrame(rows)
     assert f["oa_id"].is_unique
-    return oa.merge(f, on="oa_id")
+    return oa.merge(f, on="oa_id", how="left")
 
 
-def columns(df: pd.DataFrame, name: str) -> list[str]:
+def add_extras(df: pd.DataFrame, extras: list[str]) -> tuple[pd.DataFrame, dict]:
+    """--extra NAME=PATH[:COLPREFIX]: a CSV keyed by sample_id (== oa_id). Numeric columns (only those
+    starting with COLPREFIX, if given) become feature set NAME, columns x_NAME__<col>; NAME_pos adds lat/lon."""
+    sets = {}
+    for spec in extras:
+        name, rest = spec.split("=", 1)
+        path, _, prefix = rest.partition(":")
+        x = pd.read_csv(path)
+        cols = [c for c in x.columns if c != "sample_id" and c.startswith(prefix) and pd.api.types.is_numeric_dtype(x[c])]
+        x = x[["sample_id"] + cols].rename(columns={"sample_id": "oa_id", **{c: f"x_{name}__{c}" for c in cols}})
+        df = df.merge(x, on="oa_id", how="left")
+        sets[name] = [f"x_{name}__{c}" for c in cols]
+        sets[f"{name}_pos"] = sets[name] + ["lat", "lon"]
+        print(f"Extra set {name}: {len(cols)} columns from {path}, {df[sets[name]].notna().all(axis=1).sum()} samples complete")
+    return df, sets
+
+
+def columns(df: pd.DataFrame, name: str, extra: dict | None = None) -> list[str]:
+    if extra and name in extra:
+        return extra[name]
     g = [c for c in df if c.startswith("g") and c[1:].isdigit()]
     r = [c for c in df if c.startswith("r_")]
     return {"granite": g, "raw": r, "sst": ["r_SST_mean", "r_SST_std"], "position": ["lat", "lon"],
@@ -108,21 +133,26 @@ def main() -> None:
     ap.add_argument("--sets", nargs="+", default=SETS)
     ap.add_argument("--models", nargs="+", default=["ridge", "catboost"])
     ap.add_argument("--out-dir", type=Path, default=HERE / "results")
+    ap.add_argument("--extra", action="append", default=[], metavar="NAME=PATH[:COLPREFIX]",
+                    help="Extra embedding table keyed by sample_id (e.g. ocean_ecology_foundation_model); repeatable.")
+    ap.add_argument("--tag", default="", help="Suffix for the output file names.")
     a = ap.parse_args()
     a.out_dir.mkdir(parents=True, exist_ok=True)
 
     oa = pd.read_csv(HERE / "data" / "oa_surface_carb.csv")
     df = features(oa, a.bgs_root, a.tile)
-    # The FAIRe tile_raw_features.csv copy has no SST for OSTIA-only tiles (computed before the fill;
-    # the embeddings themselves used the filled tiles). Drop those samples so every feature set
-    # is scored on the same rows.
-    rawc = [c for c in df if c.startswith("r_")]
-    gap = df[rawc].isna().any(axis=1)
-    if gap.any():
-        print(f"Dropping {gap.sum()} samples with missing raw-band features: {df.loc[gap, 'oa_id'].tolist()}")
-        df = df[~gap].reset_index(drop=True)
+    df, extra = add_extras(df, a.extra)
+    # Every feature set is scored on the same rows: keep samples complete in all requested sets.
+    # (Without extras this drops samples with no Granite tile, and the reused FAIRe samples whose
+    # tile_raw_features.csv copy has no SST for OSTIA-only tiles, computed before the fill.)
+    need = sorted({c for fs in a.sets for c in columns(df, fs, extra)})
+    gap = df[need].isna().any(axis=1)
+    no_tile = gap & df["n_tiles"].isna()
+    print(f"Dropping {gap.sum()} samples incomplete in the requested sets ({no_tile.sum()} of them also have no "
+          f"Granite tile): {df.loc[gap, 'oa_id'].tolist()}")
+    df = df[~gap].reset_index(drop=True)
     df["day"] = df["time_utc"].str[:10]
-    print(f"Samples with a tile: {len(df)} of {len(oa)} "
+    print(f"Samples scored: {len(df)} of {len(oa)} "
           f"({df.groupby('cruise').size().to_dict()}); tile mode {a.tile}; "
           f"median |gap| {df['hour_gap'].median():.1f} h; sampling days {df['day'].nunique()}")
 
@@ -131,7 +161,7 @@ def main() -> None:
         d = df[df[t].notna()].reset_index(drop=True)
         y = d[t].values
         for fs in a.sets:
-            X = d[columns(d, fs)].values
+            X = d[columns(d, fs, extra)].values
             for kind in a.models:
                 # grouped CV by sampling day
                 p = np.full(len(y), np.nan)
@@ -148,7 +178,7 @@ def main() -> None:
         print(f"  done {t}", flush=True)
 
     res = pd.DataFrame(results)
-    tag = "" if a.tile == "best" else f"_{a.tile}"
+    tag = ("" if a.tile == "best" else f"_{a.tile}") + a.tag
     res.to_csv(a.out_dir / f"predictability{tag}.csv", index=False, float_format="%.4f")
     pd.concat(preds).to_csv(a.out_dir / f"predictions_cv{tag}.csv", index=False, float_format="%.5g")
     for test in ["cv_day", "3->4", "4->3"]:
